@@ -66,8 +66,8 @@
 
 <dialog id="dlg">
   <h3 style="margin:0 0 4px">설정</h3>
-  <label>중계 서버 주소 (웹 앱 URL)</label>
-  <input id="cfgRelay" placeholder="https://script.google.com/macros/s/.../exec">
+  <label>중계 서버 주소 (config.js 에서 정함)</label>
+  <input id="cfgRelay" readonly style="opacity:.7">
   <label>등록차량 엑셀 공유 링크</label>
   <input id="cfgSheet" placeholder="https://docs.google.com/spreadsheets/d/.../edit?usp=sharing">
   <label>비밀번호 (중계 서버에 설정한 경우만)</label>
@@ -80,6 +80,7 @@
   <div id="loadMsg" style="margin-top:10px;font-size:14px;color:#ccc"></div>
 </dialog>
 
+<script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js"></script>
 <script>
 // 번호판 OCR 결과 정리 + 등록차량 대조 (브라우저/Node 공용)
@@ -175,7 +176,9 @@
 (() => {
   const $ = id => document.getElementById(id);
   const LS = { cfg: 'plate.cfg', list: 'plate.list' };
-  const cfg = Object.assign({ relay: '', sheet: '', key: '', debug: false }, JSON.parse(localStorage.getItem(LS.cfg) || '{}'));
+  const fileCfg = window.ANPR_CONFIG || {};
+  const cfg = Object.assign({ sheet: fileCfg.sheetUrl || '', key: '', debug: false }, JSON.parse(localStorage.getItem(LS.cfg) || '{}'));
+  cfg.relay = String(fileCfg.relayUrl || '').trim();   // 중계 서버 주소는 항상 config.js 값을 씀
   let list = JSON.parse(localStorage.getItem(LS.list) || 'null');   // { vehicles, loadedAt }
   let index = PlateMatcher.buildIndex(list ? list.vehicles : []);
   let worker = null, running = false, stream = null;
@@ -189,7 +192,7 @@
     $('listInfo').textContent = `등록 ${list.vehicles.length}대 · ${t.getMonth() + 1}/${t.getDate()} ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')} 불러옴`;
   }
   async function loadList(showMsg) {
-    if (!cfg.relay) { if (showMsg) $('loadMsg').textContent = '중계 서버 주소를 넣어 주세요.'; return false; }
+    if (!cfg.relay) { if (showMsg) $('loadMsg').textContent = 'config.js 에 중계 서버 주소(relayUrl)가 없습니다.'; return false; }
     let u = cfg.relay + (cfg.relay.includes('?') ? '&' : '?') + 'url=' + encodeURIComponent(cfg.sheet || '');
     if (!cfg.sheet) u = cfg.relay;
     if (cfg.key) u += (u.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(cfg.key);
@@ -328,8 +331,8 @@
   $('btnSettings').onclick = openSettings;
   $('btnClose').onclick = () => $('dlg').close();
   $('btnLoad').onclick = async () => {
-    cfg.relay = $('cfgRelay').value.trim(); cfg.sheet = $('cfgSheet').value.trim(); cfg.key = $('cfgKey').value.trim(); cfg.debug = $('cfgDebug').checked;
-    localStorage.setItem(LS.cfg, JSON.stringify(cfg));
+    cfg.sheet = $('cfgSheet').value.trim(); cfg.key = $('cfgKey').value.trim(); cfg.debug = $('cfgDebug').checked;
+    localStorage.setItem(LS.cfg, JSON.stringify({ sheet: cfg.sheet, key: cfg.key, debug: cfg.debug }));
     $('cropView').style.display = cfg.debug ? 'block' : 'none';
     if (await loadList(true)) setTimeout(() => $('dlg').close(), 900);
   };
@@ -337,7 +340,7 @@
   // 시작할 때: 저장된 목록 표시하고, 설정이 있으면 최신 목록 받아오기
   $('cropView').style.display = cfg.debug ? 'block' : 'none';
   showListInfo();
-  if (cfg.relay) loadList(false);
+  if (cfg.relay && cfg.sheet) loadList(false);
   else openSettings();
 })();
 </script>
