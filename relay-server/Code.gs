@@ -87,20 +87,42 @@ function download_(id) {
 function readRows_(blob) {
   const tmp = Drive.Files.create({ name: '_tmp_차량목록_변환', mimeType: MimeType.GOOGLE_SHEETS }, blob);
   try {
-    return SpreadsheetApp.openById(tmp.id).getSheets()[0].getDataRange().getDisplayValues();
+    // 시트가 여러 개면 모두 이어 붙인다 (시트마다 헤더가 있어도 됨)
+    let rows = [];
+    for (const sh of SpreadsheetApp.openById(tmp.id).getSheets()) {
+      rows = rows.concat(sh.getDataRange().getDisplayValues(), [[]]);
+    }
+    return rows;
   } finally {
     DriveApp.getFileById(tmp.id).setTrashed(true);
   }
 }
 
 /**
- * 인쇄용 "차량 현황" 서식을 해석한다. (순수 함수: 테스트 가능)
- *  - 헤더 행( 동 / 호 / 차량 / 해지일 )과 그 아래 행( 지역 / 번호 )에서 열 위치를 찾는다.
- *  - 페이지마다 반복되는 제목 · 헤더 · 소계 · 합계 행은 건너뛴다.
- *  - 동 · 호는 묶음 첫 줄에만 있으므로 아래로 채운다.
+ * 등록차량 엑셀을 해석한다. (순수 함수: 테스트 가능)
+ * 지원 서식
+ *  - 인쇄용 "차량 현황" 서식 (동 / 호 / 차량[지역 · 번호] / 해지일 / 연락처, 페이지마다 헤더 반복)
+ *  - 간략 서식 (동 / 호 / 차량[지역 · 번호] / 연락처)
+ *  - 시스템 내보내기 서식 (PRT_APT_NO / PRT_APT_ROOM / CAR_ZONE_NO / CAR_NO_NO / CAR_MONOUT_DAT / PRT_CAR_TEL_NO)
+ * 헤더 이름으로 열 위치를 찾으므로 열 순서가 달라도 된다.
+ * 동 · 호는 묶음 첫 줄에만 있어도 아래로 채운다. 소계 · 합계 · 반복 헤더는 건너뛴다.
  */
+const HEADER_ALIASES = {
+  dong:   ['동', 'PRT_APT_NO', 'APT_NO'],
+  ho:     ['호', 'PRT_APT_ROOM', 'APT_ROOM'],
+  region: ['지역', 'CAR_ZONE_NO'],
+  num:    ['번호', 'CAR_NO_NO'],
+  full:   ['차량번호', 'CAR_NO'],
+  cancel: ['해지일', 'CAR_MONOUT_DAT'],
+  phone:  ['연락처', 'PRT_CAR_TEL_NO', '전화번호', '휴대폰']
+};
+
 function parseVehicleRows(rows) {
   const s = v => String(v == null ? '' : v).replace(/\s+/g, '');
+  const find = (r, key) => {
+    for (const a of HEADER_ALIASES[key]) { const k = r.findIndex(c => c.toUpperCase() === a.toUpperCase()); if (k >= 0) return k; }
+    return -1;
+  };
   let col = null;
   let dong = '', ho = '';
   const vehicles = [], skipped = [], seen = {};
@@ -109,20 +131,23 @@ function parseVehicleRows(rows) {
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i].map(s);
 
-    // 헤더 행 찾기
-    const di = r.indexOf('동'), hi = r.indexOf('호'), ci = r.indexOf('차량');
-    if (di >= 0 && hi >= 0 && ci >= 0) {
+    // 헤더 행 찾기 (동 · 호가 있고, 같은 줄이나 바로 아래 줄에 번호 열이 있는 행)
+    const di = find(r, 'dong'), hi = find(r, 'ho');
+    if (di >= 0 && hi >= 0) {
       const next = (rows[i + 1] || []).map(s);
-      const ri = next.indexOf('지역'), ni = next.indexOf('번호');
-      col = {
+      let src = r, used = false;
+      if (find(r, 'num') < 0 && find(r, 'full') < 0 && find(next, 'num') >= 0) { src = next; used = true; }
+      const c = {
         dong: di, ho: hi,
-        region: ri >= 0 ? ri : ci,
-        num: ni >= 0 ? ni : -1,
-        cancel: r.indexOf('해지일'),
-        phone: r.indexOf('연락처')
+        region: find(src, 'region'), num: find(src, 'num'), full: find(src, 'full'),
+        cancel: find(r, 'cancel') >= 0 ? find(r, 'cancel') : find(src, 'cancel'),
+        phone: find(r, 'phone') >= 0 ? find(r, 'phone') : find(src, 'phone')
       };
-      i++; // 지역/번호 행 건너뛰기
-      continue;
+      if (c.num >= 0 || c.full >= 0) {
+        col = c; dong = ''; ho = '';
+        if (used) i++;
+        continue;
+      }
     }
     if (!col) continue;
 
@@ -131,13 +156,19 @@ function parseVehicleRows(rows) {
     if (/^\d+$/.test(first)) { dong = first; }
     if (/^\d+$/.test(r[col.ho])) { ho = r[col.ho]; }
 
-    let region = r[col.region];
-    let num = col.num >= 0 ? r[col.num] : '';
-    if (!region && !num) continue;              // 빈 줄 · 날짜 줄 등
-    if (/^\d{1,3}$/.test(num)) num = ('0000' + num).slice(-4); // 숫자 셀로 앞자리 0이 빠진 경우
+    let plate;
+    if (col.num >= 0) {
+      const region = col.region >= 0 ? r[col.region] : '';
+      let num = r[col.num];
+      if (!region && !num) continue;              // 빈 줄 · 날짜 줄 등
+      if (/^\d{1,3}$/.test(num)) num = ('0000' + num).slice(-4); // 숫자 셀로 앞자리 0이 빠진 경우
+      plate = region + num;
+    } else {
+      plate = r[col.full];
+      if (!plate) continue;
+    }
     if (col.cancel >= 0 && r[col.cancel]) continue;  // 해지된 차량
 
-    const plate = region + num;
     if (!plateRe.test(plate)) { skipped.push({ row: i + 1, value: plate }); continue; }
     if (seen[plate]) continue;
     seen[plate] = true;
