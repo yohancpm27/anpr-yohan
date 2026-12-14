@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111">
+<title>번호판 확인</title>
+<style>
+  :root { --ok:#16a34a; --bad:#dc2626; --wait:#6b7280; --bg:#111; --fg:#f5f5f5; --card:#1f1f1f; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; background:var(--bg); color:var(--fg); font-family: -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
+  body { min-height:100dvh; display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; justify-content:space-between; padding:10px 14px; font-size:14px; gap:8px; }
+  header b { font-size:16px; }
+  #listInfo { color:#bbb; font-size:13px; text-align:right; }
+  #stage { position:relative; width:100%; background:#000; aspect-ratio: 3 / 4; max-height:58dvh; overflow:hidden; }
+  video, #still { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+  #still { display:none; }
+  #guide { position:absolute; left:8%; width:84%; top:40%; aspect-ratio: 4.7 / 1; border:3px solid #facc15; border-radius:8px; box-shadow:0 0 0 2000px rgba(0,0,0,.35); }
+  #hint { position:absolute; left:0; right:0; bottom:10px; text-align:center; font-size:14px; color:#fff; text-shadow:0 1px 3px #000; }
+  #result { margin:12px; border-radius:16px; padding:16px; background:var(--card); text-align:center; min-height:120px; display:flex; flex-direction:column; justify-content:center; transition:background .2s; }
+  #result .big { font-size:34px; font-weight:800; letter-spacing:1px; }
+  #result .sub { font-size:18px; margin-top:6px; }
+  #result.ok { background:var(--ok); } #result.bad { background:var(--bad); } #result.wait { background:var(--card); }
+  .row { display:flex; gap:8px; padding:0 12px; }
+  button, .btn { flex:1; font-size:17px; padding:14px 10px; border-radius:12px; border:0; background:#2d2d2d; color:#fff; font-weight:700; }
+  button.primary { background:#2563eb; }
+  #manual { display:flex; gap:8px; padding:10px 12px 0; }
+  #manual input { flex:1; font-size:18px; padding:12px; border-radius:12px; border:0; background:#2d2d2d; color:#fff; }
+  #manual button { flex:0 0 auto; padding:12px 16px; }
+  #history { padding:8px 14px 24px; font-size:14px; color:#ccc; }
+  #history div { padding:6px 0; border-bottom:1px solid #2a2a2a; display:flex; justify-content:space-between; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; }
+  dialog { width:min(520px, 94vw); border:0; border-radius:16px; background:#1f1f1f; color:#fff; padding:18px; }
+  dialog::backdrop { background:rgba(0,0,0,.6); }
+  dialog label { display:block; font-size:14px; margin:12px 0 4px; color:#ccc; }
+  dialog input { width:100%; font-size:15px; padding:10px; border-radius:10px; border:0; background:#2d2d2d; color:#fff; }
+  #debug { font:12px monospace; color:#888; padding:0 14px; white-space:pre-wrap; }
+  #cropView { display:none; width:100%; image-rendering:pixelated; }
+</style>
+</head>
+<body>
+<header>
+  <b>번호판 확인</b>
+  <span id="listInfo">등록 목록 없음</span>
+  <button id="btnSettings" style="flex:0 0 auto;padding:8px 12px;font-size:15px">⚙ 설정</button>
+</header>
+
+<div id="stage">
+  <video id="video" playsinline muted></video>
+  <img id="still" alt="">
+  <div id="guide"></div>
+  <div id="hint">번호판을 노란 네모 안에 꽉 차게 맞춰 주세요</div>
+</div>
+
+<div id="result" class="wait"><div class="big">대기 중</div><div class="sub">아래 "카메라 켜기"를 누르세요</div></div>
+
+<div class="row">
+  <button id="btnCam" class="primary">카메라 켜기</button>
+  <label class="btn" style="text-align:center">사진으로 시험<input id="filePick" type="file" accept="image/*" hidden></label>
+</div>
+<form id="manual"><input id="manualInput" placeholder="번호 직접 입력 (예: 12가3456)" inputmode="text"><button>확인</button></form>
+<div id="history"></div>
+<canvas id="cropView"></canvas>
+<div id="debug"></div>
+
+<dialog id="dlg">
+  <h3 style="margin:0 0 4px">설정</h3>
+  <label>중계 서버 주소 (웹 앱 URL)</label>
+  <input id="cfgRelay" placeholder="https://script.google.com/macros/s/.../exec">
+  <label>등록차량 엑셀 공유 링크</label>
+  <input id="cfgSheet" placeholder="https://docs.google.com/spreadsheets/d/.../edit?usp=sharing">
+  <label>비밀번호 (중계 서버에 설정한 경우만)</label>
+  <input id="cfgKey" placeholder="비워 두면 사용 안 함">
+  <label><input id="cfgDebug" type="checkbox" style="width:auto"> 인식 과정 보기 (시험용)</label>
+  <div class="row" style="padding:14px 0 0">
+    <button id="btnLoad" class="primary" type="button">저장하고 목록 불러오기</button>
+    <button id="btnClose" type="button">닫기</button>
+  </div>
+  <div id="loadMsg" style="margin-top:10px;font-size:14px;color:#ccc"></div>
+</dialog>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js"></script>
+<script>
+// 번호판 OCR 결과 정리 + 등록차량 대조 (브라우저/Node 공용)
+(function (root) {
+  const FULL = /([가-힣]{2})?(\d{2,3})([가-힣])(\d{4})/;
+
+  // OCR 글자에서 흔한 혼동 바로잡기
+  function clean(text) {
+    return String(text || '')
+      .replace(/[|ㅣ!]/g, '').replace(/[OoQD]/g, '0').replace(/[Il]/g, '1').replace(/[Zz]/g, '2')
+      .replace(/[Ss]/g, '5').replace(/B/g, '8').replace(/G/g, '6')
+      .replace(/[^0-9가-힣]/g, '');
+  }
+
+  // 등록 목록으로 찾기표 만들기
+  function buildIndex(vehicles) {
+    const exact = new Map(), digits = new Map(), tail = new Map();
+    for (const v of vehicles) {
+      const m = v.p.match(FULL); if (!m) continue;
+      const short = m[2] + m[3] + m[4];          // 지역 빼고
+      exact.set(v.p, v); exact.set(short, v);
+      push(digits, m[2] + '|' + m[4], v);        // 앞숫자 + 뒷4자리
+      push(tail, m[4], v);                       // 뒷4자리만
+    }
+    return { exact, digits, tail, size: vehicles.length };
+  }
+  function nearby(short, index) {
+    const out = [];
+    for (const [k, v] of index.exact) {
+      if (k.length !== short.length || k === v.p && /^[가-힣]{2}/.test(k)) continue;
+      let diff = 0; for (let i = 0; i < k.length && diff < 2; i++) if (k[i] !== short[i]) diff++;
+      if (diff === 1) out.push(v);
+    }
+    return out;
+  }
+  function push(map, k, v) { (map.get(k) || map.set(k, []).get(k)).push(v); }
+
+  // OCR 결과 하나를 해석해서 대조
+  // 반환: { read, status: 'registered'|'unregistered'|'unclear', vehicle, how }
+  function match(ocrText, index) {
+    const t = clean(ocrText);
+    const m = t.match(FULL);
+    if (m) {
+      const read = (m[1] || '') + m[2] + m[3] + m[4];
+      const short = m[2] + m[3] + m[4];
+      // 앞자리 3개로 읽혔으면 맨 앞이 테두리 잡음일 수 있어 2자리도 시도
+      const fronts = m[2].length === 3 && !m[1] ? [m[2], m[2].slice(1)] : [m[2]];
+      for (const f of fronts) {
+        const v = index.exact.get(f + m[3] + m[4]) || (m[1] && index.exact.get(read));
+        if (v) return { read: (m[1] || '') + f + m[3] + m[4], status: 'registered', vehicle: v, how: 'exact' };
+      }
+      // 한글 한 글자만 잘못 읽은 경우: 숫자가 같은 등록차량이 하나뿐이면 그 차
+      let c = [];
+      for (const f of fronts) { c = index.digits.get(f + '|' + m[4]) || []; if (c.length) break; }
+      if (c.length === 1) return { read, status: 'registered', vehicle: c[0], how: 'digits' };
+      if (c.length) return { read, status: 'unclear', candidates: c, how: 'digits' };
+      // 한 글자만 다른 등록차량이 있으면 '미등록'이라 단정하지 않고 다시 찍게 함
+      const near = nearby(m[2] + m[3] + m[4], index);
+      if (near.length) return { read, status: 'unclear', candidates: near, how: 'near' };
+      return { read, status: 'unregistered', how: 'none' };
+    }
+    // 한글을 못 읽은 경우: 숫자만으로 (앞 2~3자리 + 뒤 4자리)
+    const d = t.replace(/[^0-9]/g, '');
+    if (d.length >= 6 && d.length <= 7) {
+      for (const n of [2, 3]) {
+        if (d.length !== n + 4) continue;
+        const c = index.digits.get(d.slice(0, n) + '|' + d.slice(n)) || [];
+        if (c.length === 1) return { read: d, status: 'registered', vehicle: c[0], how: 'digits' };
+        if (c.length > 1) return { read: d, status: 'unclear', candidates: c, how: 'digits' };
+      }
+      return { read: d, status: 'unclear', how: 'digits-only' };
+    }
+    return { read: t, status: 'unclear', how: 'no-format' };
+  }
+
+  // 여러 프레임 결과를 모아 같은 결론이 N번 나오면 확정
+  function makeStabilizer(need = 2, windowSize = 5) {
+    const hist = [];
+    return function (r) {
+      const key = r.status === 'registered' ? 'R:' + r.vehicle.p : r.status === 'unregistered' ? 'U:' + r.read : null;
+      hist.push(key); if (hist.length > windowSize) hist.shift();
+      if (!key) return null;
+      return hist.filter(k => k === key).length >= need ? r : null;
+    };
+  }
+
+  const api = { clean, buildIndex, match, makeStabilizer };
+  if (typeof module !== 'undefined') module.exports = api; else root.PlateMatcher = api;
+})(this);
+
+</script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const LS = { cfg: 'plate.cfg', list: 'plate.list' };
+  const cfg = Object.assign({ relay: '', sheet: '', key: '', debug: false }, JSON.parse(localStorage.getItem(LS.cfg) || '{}'));
+  let list = JSON.parse(localStorage.getItem(LS.list) || 'null');   // { vehicles, loadedAt }
+  let index = PlateMatcher.buildIndex(list ? list.vehicles : []);
+  let worker = null, running = false, stream = null;
+  let stabilize = PlateMatcher.makeStabilizer(2, 4);
+  let lastShown = { key: '', at: 0 };
+
+  // ---------- 등록 목록 ----------
+  function showListInfo() {
+    if (!list) { $('listInfo').textContent = '등록 목록 없음 · 설정에서 불러오세요'; return; }
+    const t = new Date(list.loadedAt);
+    $('listInfo').textContent = `등록 ${list.vehicles.length}대 · ${t.getMonth() + 1}/${t.getDate()} ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')} 불러옴`;
+  }
+  async function loadList(showMsg) {
+    if (!cfg.relay) { if (showMsg) $('loadMsg').textContent = '중계 서버 주소를 넣어 주세요.'; return false; }
+    let u = cfg.relay + (cfg.relay.includes('?') ? '&' : '?') + 'url=' + encodeURIComponent(cfg.sheet || '');
+    if (!cfg.sheet) u = cfg.relay;
+    if (cfg.key) u += (u.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(cfg.key);
+    if (showMsg) $('loadMsg').textContent = '불러오는 중…';
+    try {
+      const res = await fetch(u, { redirect: 'follow' });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || '알 수 없는 오류');
+      list = { vehicles: data.vehicles, loadedAt: Date.now(), skipped: data.skipped || [] };
+      localStorage.setItem(LS.list, JSON.stringify(list));
+      index = PlateMatcher.buildIndex(list.vehicles);
+      showListInfo();
+      if (showMsg) $('loadMsg').textContent = `✅ ${data.count}대 불러왔습니다.` + (data.skipped && data.skipped.length ? ` (형식이 이상한 ${data.skipped.length}건 제외: ${data.skipped.map(s => s.value).join(', ')})` : '');
+      return true;
+    } catch (e) {
+      if (showMsg) $('loadMsg').textContent = '❌ 불러오기 실패: ' + e.message + (list ? ' · 전에 받아 둔 목록을 계속 씁니다.' : '');
+      return false;
+    }
+  }
+
+  // ---------- 화면 표시 ----------
+  function show(r, source) {
+    const el = $('result');
+    if (!r) { el.className = 'wait'; el.innerHTML = '<div class="big">찾는 중…</div><div class="sub">번호판을 네모 안에 맞춰 주세요</div>'; return; }
+    if (r.status === 'registered') {
+      const v = r.vehicle; el.className = 'ok';
+      el.innerHTML = `<div class="sub">등록 차량</div><div class="big">${v.p}</div><div class="sub">${v.d ? v.d + '동 ' : ''}${v.h ? v.h + '호' : ''}</div>`;
+    } else if (r.status === 'unregistered') {
+      el.className = 'bad';
+      el.innerHTML = `<div class="sub">미등록 차량</div><div class="big">${r.read}</div><div class="sub">등록 목록에 없습니다</div>`;
+    } else {
+      el.className = 'wait';
+      const c = (r.candidates || []).slice(0, 3).map(v => v.p).join(', ');
+      el.innerHTML = `<div class="sub">확인 필요</div><div class="big">${r.read || '—'}</div><div class="sub">${c ? '비슷한 등록차량: ' + c : '다시 비춰 주세요'}</div>`;
+    }
+    const key = r.status + (r.vehicle ? r.vehicle.p : r.read);
+    if (source !== 'manual' && key !== lastShown.key && r.status !== 'unclear') {
+      if (navigator.vibrate) navigator.vibrate(r.status === 'registered' ? 80 : [200, 80, 200]);
+      addHistory(r);
+    }
+    lastShown = { key, at: Date.now() };
+  }
+  const hist = [];
+  function addHistory(r) {
+    hist.unshift({ r, at: new Date() }); hist.length = Math.min(hist.length, 10);
+    $('history').innerHTML = hist.map(h => {
+      const c = h.r.status === 'registered' ? 'var(--ok)' : 'var(--bad)';
+      const label = h.r.status === 'registered' ? `${h.r.vehicle.p} · ${h.r.vehicle.d}동 ${h.r.vehicle.h}호` : `${h.r.read} · 미등록`;
+      return `<div><span><span class="dot" style="background:${c}"></span>${label}</span><span>${h.at.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span></div>`;
+    }).join('');
+  }
+
+  // ---------- 인식 ----------
+  async function getWorker() {
+    if (worker) return worker;
+    $('result').innerHTML = '<div class="big">준비 중…</div><div class="sub">처음 한 번은 인식 엔진을 내려받습니다 (약 5MB)</div>';
+    worker = await Tesseract.createWorker('kor', 1, { langPath: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/kor/4.0.0_best_int' });
+    await worker.setParameters({ tessedit_pageseg_mode: '8' });
+    return worker;
+  }
+  // 화면의 노란 네모 위치를 원본 영상 좌표로 바꿔 잘라냄
+  function cropGuide(src, sw, sh) {
+    const stage = $('stage').getBoundingClientRect(), g = $('guide').getBoundingClientRect();
+    const scale = Math.max(stage.width / sw, stage.height / sh);           // object-fit: cover
+    const ox = (sw * scale - stage.width) / 2, oy = (sh * scale - stage.height) / 2;
+    const x = (g.left - stage.left + ox) / scale, y = (g.top - stage.top + oy) / scale;
+    const w = g.width / scale, h = g.height / scale;
+    const H = 110, W = Math.round(w * H / h);                               // 글자 높이 맞추기
+    const c = $('cropView'); c.width = W; c.height = H;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.filter = 'grayscale(1) contrast(1.4)';
+    ctx.drawImage(src, x, y, w, h, 0, 0, W, H);
+    return c;
+  }
+  async function recognizeOnce(src, sw, sh) {
+    const w = await getWorker();
+    const canvas = cropGuide(src, sw, sh);
+    const { data } = await w.recognize(canvas);
+    const r = PlateMatcher.match(data.text, index);
+    if (cfg.debug) $('debug').textContent = `읽은 글자: ${JSON.stringify(data.text.trim())}\n해석: ${r.read} · ${r.status} (${r.how})`;
+    return r;
+  }
+  async function loop() {
+    const v = $('video');
+    while (running) {
+      if (v.readyState >= 2) {
+        try {
+          const r = await recognizeOnce(v, v.videoWidth, v.videoHeight);
+          const sure = stabilize(r);
+          if (sure) show(sure);
+          else if (Date.now() - lastShown.at > 4000) show(null);
+        } catch (e) { $('debug').textContent = '오류: ' + e.message; }
+      }
+      await new Promise(res => setTimeout(res, 120));
+    }
+  }
+  async function startCam() {
+    if (!list) { openSettings(); return; }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+    } catch (e) {
+      $('result').className = 'bad';
+      $('result').innerHTML = '<div class="big">카메라를 켤 수 없어요</div><div class="sub">브라우저의 카메라 권한을 허용하고, https 주소로 열었는지 확인해 주세요</div>';
+      return;
+    }
+    $('still').style.display = 'none';
+    const v = $('video'); v.srcObject = stream; await v.play();
+    running = true; $('btnCam').textContent = '카메라 끄기'; show(null);
+    await getWorker(); show(null); loop();
+  }
+  function stopCam() {
+    running = false; if (stream) stream.getTracks().forEach(t => t.stop()); stream = null;
+    $('btnCam').textContent = '카메라 켜기';
+  }
+
+  // ---------- 버튼 ----------
+  $('btnCam').onclick = () => running ? stopCam() : startCam();
+  $('filePick').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return; stopCam();
+    const img = $('still'); img.src = URL.createObjectURL(f); img.style.display = 'block';
+    $('result').className = 'wait'; $('result').innerHTML = '<div class="big">읽는 중…</div>';
+    await img.decode();
+    // 사진 시험: 네모 위치 기준으로 여러 번 읽고 가장 확실한 결과
+    const r = await recognizeOnce(img, img.naturalWidth, img.naturalHeight);
+    show(r, 'photo'); e.target.value = '';
+  };
+  $('manual').onsubmit = e => {
+    e.preventDefault();
+    const r = PlateMatcher.match($('manualInput').value, index);
+    show(r.status === 'unclear' && !r.candidates ? { ...r, status: 'unregistered' } : r, 'manual');
+  };
+  function openSettings() {
+    $('cfgRelay').value = cfg.relay; $('cfgSheet').value = cfg.sheet; $('cfgKey').value = cfg.key; $('cfgDebug').checked = cfg.debug;
+    $('loadMsg').textContent = ''; $('dlg').showModal();
+  }
+  $('btnSettings').onclick = openSettings;
+  $('btnClose').onclick = () => $('dlg').close();
+  $('btnLoad').onclick = async () => {
+    cfg.relay = $('cfgRelay').value.trim(); cfg.sheet = $('cfgSheet').value.trim(); cfg.key = $('cfgKey').value.trim(); cfg.debug = $('cfgDebug').checked;
+    localStorage.setItem(LS.cfg, JSON.stringify(cfg));
+    $('cropView').style.display = cfg.debug ? 'block' : 'none';
+    if (await loadList(true)) setTimeout(() => $('dlg').close(), 900);
+  };
+
+  // 시작할 때: 저장된 목록 표시하고, 설정이 있으면 최신 목록 받아오기
+  $('cropView').style.display = cfg.debug ? 'block' : 'none';
+  showListInfo();
+  if (cfg.relay) loadList(false);
+  else openSettings();
+})();
+</script>
+</body>
+</html>
