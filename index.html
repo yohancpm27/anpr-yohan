@@ -11,12 +11,12 @@
   html, body { margin:0; background:var(--bg); color:var(--fg); font-family: -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
   body { min-height:100dvh; display:flex; flex-direction:column; }
   header { display:flex; align-items:center; justify-content:space-between; padding:10px 14px; font-size:14px; gap:8px; }
-  header b { font-size:16px; }
+  header b { font-size:16px; white-space:nowrap; }
   #listInfo { color:#bbb; font-size:13px; text-align:right; }
   #stage { position:relative; width:100%; background:#000; aspect-ratio: 3 / 4; max-height:58dvh; overflow:hidden; }
   video, #still { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
   #still { display:none; }
-  #guide { position:absolute; left:8%; width:84%; top:40%; aspect-ratio: 4.7 / 1; border:3px solid #facc15; border-radius:8px; box-shadow:0 0 0 2000px rgba(0,0,0,.35); }
+  #guide { position:absolute; left:8%; width:84%; top:50%; transform:translateY(-50%); aspect-ratio: 2.35 / 1; border:3px solid #facc15; border-radius:8px; box-shadow:0 0 0 2000px rgba(0,0,0,.35); }
   #hint { position:absolute; left:0; right:0; bottom:10px; text-align:center; font-size:14px; color:#fff; text-shadow:0 1px 3px #000; }
   #result { margin:12px; border-radius:16px; padding:16px; background:var(--card); text-align:center; min-height:120px; display:flex; flex-direction:column; justify-content:center; transition:background .2s; }
   #result .big { font-size:34px; font-weight:800; letter-spacing:1px; }
@@ -258,7 +258,7 @@
     const ox = (sw * scale - stage.width) / 2, oy = (sh * scale - stage.height) / 2;
     const x = (g.left - stage.left + ox) / scale, y = (g.top - stage.top + oy) / scale;
     const w = g.width / scale, h = g.height / scale;
-    const H = 110, W = Math.round(w * H / h);                               // 글자 높이 맞추기
+    const H = 220, W = Math.round(w * H / h);                               // 글자 높이 맞추기
     const c = $('cropView'); c.width = W; c.height = H;
     const ctx = c.getContext('2d', { willReadFrequently: true });
     ctx.filter = 'grayscale(1) contrast(1.4)';
