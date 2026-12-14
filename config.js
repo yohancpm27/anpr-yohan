@@ -6,5 +6,8 @@ window.ANPR_CONFIG = {
   relayUrl: 'https://script.google.com/macros/s/AKfycbwGLh5Jy4rqxa-GB2mY2RwUHBFQg_bmHRNPi1eFxyyRFDjBocAQPnwCAx8gwGw72BkcdQ/exec',
 
   // (선택) 기본 등록차량 엑셀 공유 링크. 비워 두면 각 휴대폰의 ⚙ 설정에서 넣습니다.
-  sheetUrl: ''
+  sheetUrl: '',
+
+  // (선택) 중계 서버 Code.gs 에 API_KEY 를 넣은 경우에만 같은 값을 적으세요.
+  apiKey: ''
 };

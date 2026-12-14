@@ -66,12 +66,8 @@
 
 <dialog id="dlg">
   <h3 style="margin:0 0 4px">설정</h3>
-  <label>중계 서버 주소 (config.js 에서 정함)</label>
-  <input id="cfgRelay" readonly style="opacity:.7">
   <label>등록차량 엑셀 공유 링크</label>
   <input id="cfgSheet" placeholder="https://docs.google.com/spreadsheets/d/.../edit?usp=sharing">
-  <label>비밀번호 (중계 서버에 설정한 경우만)</label>
-  <input id="cfgKey" placeholder="비워 두면 사용 안 함">
   <label><input id="cfgDebug" type="checkbox" style="width:auto"> 인식 과정 보기 (시험용)</label>
   <div class="row" style="padding:14px 0 0">
     <button id="btnLoad" class="primary" type="button">저장하고 목록 불러오기</button>
@@ -177,8 +173,10 @@
   const $ = id => document.getElementById(id);
   const LS = { cfg: 'plate.cfg', list: 'plate.list' };
   const fileCfg = window.ANPR_CONFIG || {};
-  const cfg = Object.assign({ sheet: fileCfg.sheetUrl || '', key: '', debug: false }, JSON.parse(localStorage.getItem(LS.cfg) || '{}'));
-  cfg.relay = String(fileCfg.relayUrl || '').trim();   // 중계 서버 주소는 항상 config.js 값을 씀
+  const saved = JSON.parse(localStorage.getItem(LS.cfg) || '{}');
+  const cfg = { sheet: saved.sheet || fileCfg.sheetUrl || '', debug: !!saved.debug };
+  cfg.relay = String(fileCfg.relayUrl || '').trim();   // 중계 서버 주소 · 비밀번호는 config.js 에서만 정함
+  cfg.key = String(fileCfg.apiKey || '').trim();
   let list = JSON.parse(localStorage.getItem(LS.list) || 'null');   // { vehicles, loadedAt }
   let index = PlateMatcher.buildIndex(list ? list.vehicles : []);
   let worker = null, running = false, stream = null;
@@ -325,14 +323,14 @@
     show(r.status === 'unclear' && !r.candidates ? { ...r, status: 'unregistered' } : r, 'manual');
   };
   function openSettings() {
-    $('cfgRelay').value = cfg.relay; $('cfgSheet').value = cfg.sheet; $('cfgKey').value = cfg.key; $('cfgDebug').checked = cfg.debug;
+    $('cfgSheet').value = cfg.sheet; $('cfgDebug').checked = cfg.debug;
     $('loadMsg').textContent = ''; $('dlg').showModal();
   }
   $('btnSettings').onclick = openSettings;
   $('btnClose').onclick = () => $('dlg').close();
   $('btnLoad').onclick = async () => {
-    cfg.sheet = $('cfgSheet').value.trim(); cfg.key = $('cfgKey').value.trim(); cfg.debug = $('cfgDebug').checked;
-    localStorage.setItem(LS.cfg, JSON.stringify({ sheet: cfg.sheet, key: cfg.key, debug: cfg.debug }));
+    cfg.sheet = $('cfgSheet').value.trim(); cfg.debug = $('cfgDebug').checked;
+    localStorage.setItem(LS.cfg, JSON.stringify({ sheet: cfg.sheet, debug: cfg.debug }));
     $('cropView').style.display = cfg.debug ? 'block' : 'none';
     if (await loadList(true)) setTimeout(() => $('dlg').close(), 900);
   };
