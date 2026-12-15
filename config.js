@@ -9,5 +9,8 @@ window.ANPR_CONFIG = {
   sheetUrl: '',
 
   // (선택) 중계 서버 Code.gs 에 API_KEY 를 넣은 경우에만 같은 값을 적으세요.
-  apiKey: ''
+  apiKey: '',
+
+  // 번호판 인식 모델(model/plate_rec.onnx)을 새로 올렸으면 이 숫자를 하나 올리세요. (휴대폰이 새 모델을 받아 옴)
+  modelVersion: '1'
 };

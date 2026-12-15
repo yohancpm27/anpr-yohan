@@ -56,6 +56,7 @@
   <div id="guide"><div id="plateBox"></div></div>
   <div id="hint">번호판을 노란 네모 안에 넣어 주세요</div>
   <canvas id="cropView"></canvas>
+  <button id="btnSave" type="button" style="display:none;position:absolute;right:6px;bottom:34px;flex:none;padding:8px 12px;font-size:14px;background:rgba(37,99,235,.9)">학습용 사진 저장</button>
   <div id="debug"></div>
 </div>
 
@@ -87,6 +88,7 @@
 
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.wasm.min.js"></script>
 <script>
 // 번호판 OCR 결과 정리 + 등록차량 대조 (브라우저/Node 공용)
 (function (root) {
@@ -196,7 +198,7 @@
       }
     }
     // 2) 이어진 덩어리 찾기
-    const lab = new Int32Array(w * h), boxes = [], stack = [];
+    const lab = new Int32Array(w * h), boxes = [], small = [], stack = [];
     let n = 0;
     for (let i = 0; i < w * h; i++) {
       if (!dark[i] || lab[i]) continue;
@@ -210,11 +212,19 @@
       }
       const bw = maxx - minx + 1, bh = maxy - miny + 1;
       // 글자 크기 · 모양만 남기기
-      if (bh < Math.max(10, h * 0.03) || bh > h * 0.8 || bw > bh * 1.6 || bw * bh < 30 || cnt < bw * bh * 0.12) continue;
-      boxes.push({ x: minx, y: miny, w: bw, h: bh, cx: minx + bw / 2, cy: miny + bh / 2 });
+      if (miny === 0 || maxy === h - 1 || bw * bh < 30 || cnt < bw * bh * 0.12) continue;   // 네모 위·아래 끝에 걸친 것은 글자가 아님
+      const b = { x: minx, y: miny, w: bw, h: bh, cx: minx + bw / 2, cy: miny + bh / 2, n: 1 };
+      if (bh < Math.max(10, h * 0.03) || bh > h * 0.8) { if (bh >= 4) small.push(b); continue; }
+      if (bw > bh * 1.6) {
+        // 붙어 버린 숫자 여러 개 (흐린 사진) → 글자 수만큼 셈
+        if (bw <= bh * 5 && cnt >= bw * bh * 0.25) { b.n = Math.round(bw / (bh * 0.62)); boxes.push(b); }
+        else small.push(b);                                       // 'ㅗ', 'ㄷ' 처럼 납작한 한글 조각
+        continue;
+      }
+      boxes.push(b);
     }
     // 3) 높이가 비슷하고 같은 줄에 늘어선 덩어리 묶음 중 가장 큰 것
-    let best = null;
+    let best = null; const cands = [];
     for (const a of boxes) {
       if (a.h < Math.max(12, h * 0.05)) continue;                         // 기준은 숫자 크기
       const grp = boxes.filter(b => Math.abs(b.cy - a.cy) < a.h * 0.45 && b.h > a.h * 0.35 && b.h < a.h * 1.5);
@@ -224,20 +234,53 @@
       for (const b of grp) { if (cur.length && b.x - (cur[cur.length - 1].x + cur[cur.length - 1].w) > a.h * 2.2) { runs.push(cur); cur = []; } cur.push(b); }
       if (cur.length) runs.push(cur);
       for (const r of runs) {
-        const tall = r.filter(b => b.h > a.h * 0.7).length;  // 숫자급 높이 덩어리 수
+        const tall = r.filter(b => b.h > a.h * 0.7).reduce((s, b) => s + b.n, 0);  // 숫자급 높이 글자 수
         if (tall < 4) continue;
         const score = tall * 10 + r.length;
-        if (!best || score > best.score) best = { score, r, ref: a.h };
+        const c = { score, r, ref: a.h, cy: r.reduce((s, b) => s + b.cy, 0) / r.length,
+                    x0: Math.min(...r.map(b => b.x)), x1: Math.max(...r.map(b => b.x + b.w)) };
+        cands.push(c);
+        if (!best || score > best.score) best = c;
       }
     }
     if (!best) return null;
+    // 두 줄 번호판에서 윗줄(지역·숫자)이 뽑혔으면, 바로 아래의 더 큰 글자 줄(한글+숫자 4개)을 대신 씀
+    const below = cands.filter(c => c.cy > best.cy + best.ref * 0.6 && c.cy < best.cy + best.ref * 3 && c.ref > best.ref * 1.1 &&
+                                    c.x1 > best.x0 && c.x0 < best.x1).sort((p, q) => q.score - p.score)[0];
+    if (below) best = below;
+    // 숫자급 높이 덩어리에서 멀리 떨어진 작은 덩어리(배경 잡티)는 빼기
+    const tallB = best.r.filter(b => b.h > best.ref * 0.7);
+    const lo = Math.min(...tallB.map(b => b.x)) - best.ref * 0.6, hi = Math.max(...tallB.map(b => b.x + b.w)) + best.ref * 0.6;
+    best.r = best.r.filter(b => b.h > best.ref * 0.7 || (b.x + b.w >= lo && b.x <= hi));
     let x0 = Math.min(...best.r.map(b => b.x)), x1 = Math.max(...best.r.map(b => b.x + b.w));
     let y0 = Math.min(...best.r.map(b => b.y)), y1 = Math.max(...best.r.map(b => b.y + b.h));
+    // 줄 바로 옆의 납작한 한글 조각('도', '모'의 ㄷ·ㅗ 등)도 줄에 넣기
+    for (let k = 0; k < 4; k++) {
+      let grew = false;
+      for (const b of small.concat(boxes)) {
+        if (b.y < y0 - best.ref * 0.25 || b.y + b.h > y1 + best.ref * 0.25 || b.w > best.ref * 1.5 || b.h < best.ref * 0.12) continue;
+        if (b.x + b.w < x0 && x0 - (b.x + b.w) < best.ref * 0.6) { x0 = b.x; grew = true; }
+        else if (b.x > x1 && b.x - x1 < best.ref * 0.6) { x1 = b.x + b.w; grew = true; }
+      }
+      if (!grew) break;
+    }
     const text = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
     const pad = best.ref * 0.35;
     x0 = Math.max(0, Math.floor(x0 - pad * 1.5)); x1 = Math.min(w, Math.ceil(x1 + pad * 1.5));
     y0 = Math.max(0, Math.floor(y0 - pad)); y1 = Math.min(h, Math.ceil(y1 + pad));
-    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0, plate: plateRect(g, w, h, text, best.ref) };
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0, text, top: topRow(boxes, text, best.ref), plate: plateRect(g, w, h, text, best.ref) };
+  }
+
+  // 두 줄 번호판: 찾은 글자 줄 바로 위에 작은 글자 줄(지역·숫자)이 있으면 그 상자
+  function topRow(boxes, t, ref) {
+    const c = boxes.filter(b => b.cy < t.y - ref * 0.1 && b.cy > t.y - ref * 1.3 && b.h > ref * 0.25 && b.h < ref * 0.95 &&
+                                b.x + b.w > t.x - ref * 0.5 && b.x < t.x + t.w + ref * 0.5);
+    if (c.length < 2) return null;
+    const cys = c.map(b => b.cy).sort((a, b) => a - b), mid = cys[cys.length >> 1];
+    const k = c.filter(b => Math.abs(b.cy - mid) < ref * 0.3);
+    if (k.length < 2 || (k.length === 2 && Math.min(k[0].h, k[1].h) < ref * 0.4)) return null;   // 숫자 2개만 있는 윗줄도 인정
+    const x0 = Math.min(...k.map(b => b.x)), y0 = Math.min(...k.map(b => b.y));
+    return { x: x0, y: y0, w: Math.max(...k.map(b => b.x + b.w)) - x0, h: Math.max(...k.map(b => b.y + b.h)) - y0 };
   }
 
   // 글자 줄 둘레의 밝은 판(번호판 바탕)을 넓혀 가며 직사각형 테두리를 찾는다
@@ -271,11 +314,76 @@
     // 판이 배경과 구분되지 않아 탐색 영역 끝까지 번졌거나, 모양이 번호판 같지 않으면 글자 기준 사각형 사용
     const touches = (minx <= rx0) + (maxx >= rx1 - 1) + (miny <= ry0) + (maxy >= ry1 - 1);
     const aspect = r.w / r.h;
-    if (touches >= 3 || aspect < 1.8 || aspect > 7 || r.w < t.w * 0.9 || r.h < t.h * 0.9) return fallback;
+    if (touches >= 3 || aspect < 1.5 || aspect > 7 || r.w < t.w * 0.9 || r.h < t.h * 0.9) return fallback;
     return r;
   }
   const api = { locate };
   if (typeof module !== 'undefined') module.exports = api; else root.PlateLocate = api;
+})(this);
+
+// 한국 번호판으로 학습한 글자 인식 모델 (model/plate_rec.onnx, training/ 폴더에서 만듦)
+// 두 줄 번호판은 윗줄과 아랫줄을 잘라 옆으로 이어 붙여 한 줄처럼 읽음
+(function (root) {
+  const ORT_CDN = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
+  const FULL = /^([가-힣]{2})?(\d{2,3})([가-힣])(\d{4})$/;
+  let session = null, meta = null, loading = null;
+
+  function load(base) {
+    if (session) return Promise.resolve(true);
+    if (!loading) loading = (async () => {
+      if (typeof ort === 'undefined') throw new Error('onnxruntime 없음');
+      ort.env.wasm.wasmPaths = ORT_CDN;
+      ort.env.wasm.numThreads = 1;
+      const v = (root.ANPR_CONFIG && root.ANPR_CONFIG.modelVersion) || '1';
+      meta = await (await fetch(base + 'plate_rec.json?v=' + v)).json();
+      session = await ort.InferenceSession.create(base + 'plate_rec.onnx?v=' + v, { executionProviders: ['wasm'] });
+      return true;
+    })().catch(e => { loading = null; throw e; });
+    return loading;
+  }
+
+  // parts: [{x,y,w,h}] (한 줄) 또는 [윗줄, 아랫줄] — src 캔버스 안의 영역
+  function makeInput(src, parts) {
+    const H = meta.height, W = meta.width, out = document.createElement('canvas');
+    out.width = W; out.height = H;
+    const ctx = out.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+    if (parts.length === 1) {
+      const p = parts[0]; ctx.drawImage(src, p.x, p.y, p.w, p.h, 0, 0, W, H);
+    } else {
+      const ws = parts.map(p => Math.max(1, Math.round(p.w * H / p.h)));
+      const tmp = document.createElement('canvas'); tmp.width = ws[0] + ws[1]; tmp.height = H;
+      const t = tmp.getContext('2d'); t.imageSmoothingQuality = 'high';
+      t.drawImage(src, parts[0].x, parts[0].y, parts[0].w, parts[0].h, 0, 0, ws[0], H);
+      t.drawImage(src, parts[1].x, parts[1].y, parts[1].w, parts[1].h, ws[0], 0, ws[1], H);
+      ctx.drawImage(tmp, 0, 0, tmp.width, tmp.height, 0, 0, W, H);
+    }
+    return out;
+  }
+
+  // 여러 후보 영역을 한 번에 읽어 { text, conf, valid, input } 목록 반환
+  async function read(src, variants) {
+    const H = meta.height, W = meta.width, n = variants.length;
+    const inputs = variants.map(v => makeInput(src, v));
+    const data = new Float32Array(n * H * W);
+    inputs.forEach((c, i) => {
+      const px = c.getContext('2d').getImageData(0, 0, W, H).data;
+      for (let j = 0; j < H * W; j++) data[i * H * W + j] = px[j * 4] / 255;
+    });
+    const res = await session.run({ image: new ort.Tensor('float32', data, [n, 1, H, W]) });
+    const probs = res.probs, [, T, C] = probs.dims, P = probs.data;
+    return inputs.map((input, i) => {
+      let text = '', conf = 1, prev = 0;
+      for (let t = 0; t < T; t++) {
+        let k = 0, best = -1;
+        for (let c = 0; c < C; c++) { const v = P[(i * T + t) * C + c]; if (v > best) { best = v; k = c; } }
+        if (k !== 0 && k !== prev) { text += meta.charset[k - 1]; conf = Math.min(conf, best); }
+        prev = k;
+      }
+      return { text, conf: text ? conf : 0, valid: FULL.test(text), input };
+    });
+  }
+  root.PlateModel = { load, read, ready: () => !!session };
 })(this);
 
 </script>
@@ -290,7 +398,8 @@
   cfg.key = String(fileCfg.apiKey || '').trim();
   let list = JSON.parse(localStorage.getItem(LS.list) || 'null');   // { vehicles, loadedAt }
   let index = PlateMatcher.buildIndex(list ? list.vehicles : []);
-  let worker = null, running = false, stream = null;
+  let worker = null, workerLoading = null, running = false, stream = null;
+  const MODEL_MIN_CONF = 0.5;   // 번호판 모델 결과를 믿는 최소 확신도 (이보다 낮으면 예비 엔진)
   let stabilize = PlateMatcher.makeStabilizer(2, 4);
   let lastShown = { key: '', at: 0 };
 
@@ -347,10 +456,25 @@
   // ---------- 인식 ----------
   async function getWorker() {
     if (worker) return worker;
-    $('result').innerHTML = '<div class="big">준비 중…</div><div class="sub">처음 한 번은 인식 엔진을 내려받습니다 (약 5MB)</div>';
-    worker = await Tesseract.createWorker('kor', 1, { langPath: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/kor/4.0.0_best_int' });
-    await worker.setParameters({ tessedit_pageseg_mode: '8' });
-    return worker;
+    if (workerLoading) return workerLoading;
+    if (!PlateModel.ready()) $('result').innerHTML = '<div class="big">준비 중…</div><div class="sub">처음 한 번은 인식 엔진을 내려받습니다 (약 5MB)</div>';
+    workerLoading = (async () => {
+    const wk = await Tesseract.createWorker('kor', 1, { langPath: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/kor/4.0.0_best_int' });
+    await wk.setParameters({ tessedit_pageseg_mode: '8' });
+    return (worker = wk);
+    })().finally(() => { workerLoading = null; });
+    return workerLoading;
+  }
+  // 번호판 모델 준비 (실패하면 Tesseract 만 사용)
+  async function loadEngines() {
+    try {
+      if (!PlateModel.ready()) $('result').innerHTML = '<div class="big">준비 중…</div><div class="sub">처음 한 번은 번호판 인식 모델을 내려받습니다</div>';
+      await PlateModel.load('model/');
+      getWorker().catch(() => {});          // 예비 엔진은 뒤에서 천천히 준비
+    } catch (e) {
+      if (cfg.debug) $('debug').textContent = '번호판 모델을 못 불러와 예전 방식 사용: ' + e.message;
+      await getWorker();
+    }
   }
   // 화면의 노란 네모 위치를 원본 영상 좌표로 바꿔 잘라냄
   function cropGuide(src, sw, sh) {
@@ -368,7 +492,17 @@
     // 2) 그 안에서 번호판 글자 줄을 찾아 그 부분만 다시 잘라냄 (작게 잡혀도 읽도록)
     const px = bctx.getImageData(0, 0, W, H).data, gray = new Uint8Array(W * H);
     for (let i = 0; i < gray.length; i++) gray[i] = px[i * 4];
-    const r = PlateLocate.locate(gray, W, H);
+    let r = PlateLocate.locate(gray, W, H);
+    if (!r) {
+      // 초록 번호판처럼 어두운 바탕에 흰 글자면 밝기를 뒤집어 다시 찾기
+      for (let i = 0; i < gray.length; i++) gray[i] = 255 - gray[i];
+      r = PlateLocate.locate(gray, W, H);
+      if (r) {
+        const id = bctx.getImageData(0, 0, W, H), d = id.data;
+        for (let i = 0; i < d.length; i += 4) d[i] = d[i + 1] = d[i + 2] = 255 - d[i];
+        bctx.putImageData(id, 0, 0);
+      }
+    }
     if (!r) return null;                       // 번호판 사각형이 없으면 글자 읽기를 하지 않음
     // 찾은 번호판 둘레를 화면에 붉은 선으로 표시
     // (노란 네모 안의 비율로 지정해서 화면 크기가 바뀌어도 같이 움직임)
@@ -379,21 +513,47 @@
     const OH = 120, OW = Math.round(r.w * OH / r.h);
     const c = $('cropView'); c.width = OW; c.height = OH;
     c.getContext('2d').drawImage(box, r.x, r.y, r.w, r.h, 0, 0, OW, OH);
-    return c;
+    return { canvas: c, loc: r };
+  }
+  // 모델에 넣을 후보: ① 글자 줄  ② (번호판 위에 줄이 하나 더 있으면) 윗줄+아랫줄 이어 붙이기
+  function variantsOf(r) {
+    const line = { x: r.x, y: r.y, w: r.w, h: r.h }, t = r.text, p = r.plate, out = [[line]];
+    let y0 = null;
+    if (r.top) y0 = Math.max(0, r.top.y - r.top.h * 0.25);
+    else if (p && p.h > t.h * 1.5 && t.y - p.y > t.h * 0.45) y0 = p.y;
+    if (y0 !== null && t.y - y0 > 4) out.push([{ x: r.x, y: y0, w: r.w, h: t.y - y0 }, line]);
+    return out;
   }
   function hidePlateBox() { $('plateBox').style.display = 'none'; }
   const box = document.createElement('canvas');
+  let lastInput = null, lastRead = '';
   async function recognizeOnce(src, sw, sh) {
-    const w = await getWorker();
-    const canvas = cropGuide(src, sw, sh);
-    if (!canvas) {
+    const found = cropGuide(src, sw, sh);
+    if (!found) {
       hidePlateBox();
       if (cfg.debug) $('debug').textContent = '번호판 사각형 없음 · 글자 읽기 건너뜀';
       return null;
     }
-    const { data } = await w.recognize(canvas);
+    // 1) 학습한 번호판 모델로 읽기
+    let note = '';
+    if (PlateModel.ready()) {
+      const res = await PlateModel.read(box, variantsOf(found.loc));
+      const ok = res.filter(x => x.valid).sort((a, b) => b.conf - a.conf);
+      const best = ok[0] || res.sort((a, b) => b.conf - a.conf)[0];
+      lastInput = best.input; lastRead = best.text;
+      note = res.map(x => `${x.text || '—'} ${(x.conf * 100).toFixed(0)}%`).join(' / ');
+      if (best.valid && best.conf >= MODEL_MIN_CONF) {
+        const r = PlateMatcher.match(best.text, index);
+        if (cfg.debug) $('debug').textContent = `모델: ${note}\n해석: ${r.read} · ${r.status} (${r.how})`;
+        return r;
+      }
+    }
+    // 2) 모델이 자신 없거나 없으면 예전 방식(Tesseract)으로
+    const w = await getWorker();
+    const { data } = await w.recognize(found.canvas);
     const r = PlateMatcher.match(data.text, index);
-    if (cfg.debug) $('debug').textContent = `읽은 글자: ${JSON.stringify(data.text.trim())}\n해석: ${r.read} · ${r.status} (${r.how})`;
+    if (!PlateModel.ready()) { lastRead = r.read; lastInput = null; }
+    if (cfg.debug) $('debug').textContent = `${note ? '모델: ' + note + ' → 예비 엔진\n' : ''}Tesseract: ${JSON.stringify(data.text.trim())}\n해석: ${r.read} · ${r.status} (${r.how})`;
     return r;
   }
   async function loop() {
@@ -422,7 +582,7 @@
     $('still').style.display = 'none';
     const v = $('video'); v.srcObject = stream; await v.play();
     running = true; $('btnCam').textContent = '카메라 끄기'; show(null);
-    await getWorker(); show(null); loop();
+    await loadEngines(); show(null); loop();
   }
   function stopCam() {
     running = false; hidePlateBox(); if (stream) stream.getTracks().forEach(t => t.stop()); stream = null;
@@ -462,12 +622,21 @@
   $('btnLoad').onclick = async () => {
     cfg.sheet = $('cfgSheet').value.trim(); cfg.debug = $('cfgDebug').checked;
     localStorage.setItem(LS.cfg, JSON.stringify({ sheet: cfg.sheet, debug: cfg.debug }));
-    $('cropView').style.display = cfg.debug ? 'block' : 'none';
+    $('cropView').style.display = $('btnSave').style.display = cfg.debug ? 'block' : 'none';
     if (await loadList(true)) setTimeout(() => $('dlg').close(), 900);
   };
 
+  // 학습용 사진 저장: 모델이 본 그림을 '번호.png' 로 내려받음 (training/README.md 참고)
+  $('btnSave').onclick = () => {
+    const c = lastInput || $('cropView');
+    const name = (prompt('사진 속 번호를 정확히 적어 주세요 (예: 12가3456)', lastRead || '') || '').replace(/\s/g, '');
+    if (!name) return;
+    const a = document.createElement('a');
+    a.download = `${name}_${Date.now() % 100000}.png`; a.href = c.toDataURL('image/png'); a.click();
+  };
+
   // 시작할 때: 저장된 목록 표시하고, 설정이 있으면 최신 목록 받아오기
-  $('cropView').style.display = cfg.debug ? 'block' : 'none';
+  $('cropView').style.display = $('btnSave').style.display = cfg.debug ? 'block' : 'none';
   showListInfo();
   if (cfg.relay && cfg.sheet) loadList(false);
   else openSettings();
