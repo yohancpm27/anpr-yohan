@@ -9,16 +9,17 @@
   :root { --ok:#16a34a; --bad:#dc2626; --wait:#6b7280; --bg:#111; --fg:#f5f5f5; --card:#1f1f1f; }
   * { box-sizing: border-box; }
   html, body { margin:0; background:var(--bg); color:var(--fg); font-family: -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
-  body { min-height:100dvh; display:flex; flex-direction:column; }
+  body { height:100dvh; display:flex; flex-direction:column; overflow:hidden; }
+  header, #result, .row { flex:0 0 auto; }
   header { display:flex; align-items:center; justify-content:space-between; padding:10px 14px; font-size:14px; gap:8px; }
   header b { font-size:16px; white-space:nowrap; }
   #listInfo { color:#bbb; font-size:13px; text-align:right; }
-  #stage { position:relative; width:100%; background:#000; aspect-ratio: 3 / 4; max-height:58dvh; overflow:hidden; }
+  #stage { position:relative; width:100%; background:#000; flex:1 1 auto; min-height:0; overflow:hidden; }
   video, #still { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
   #still { display:none; }
   #guide { position:absolute; left:8%; width:84%; top:50%; transform:translateY(-50%); aspect-ratio: 2.35 / 1; border:3px solid #facc15; border-radius:8px; box-shadow:0 0 0 2000px rgba(0,0,0,.35); }
   #hint { position:absolute; left:0; right:0; bottom:10px; text-align:center; font-size:14px; color:#fff; text-shadow:0 1px 3px #000; }
-  #result { margin:12px; border-radius:16px; padding:16px; background:var(--card); text-align:center; min-height:120px; display:flex; flex-direction:column; justify-content:center; transition:background .2s; }
+  #result { margin:10px 12px; border-radius:16px; padding:16px; background:var(--card); text-align:center; min-height:120px; display:flex; flex-direction:column; justify-content:center; transition:background .2s; }
   #result .big { font-size:34px; font-weight:800; letter-spacing:1px; }
   #result .sub { font-size:18px; margin-top:6px; }
   #result .call { display:inline-block; margin-top:12px; padding:14px 22px; border-radius:14px; background:#fff; color:#14532d; font-size:20px; font-weight:800; text-decoration:none; white-space:nowrap; }
@@ -36,8 +37,9 @@
   dialog::backdrop { background:rgba(0,0,0,.6); }
   dialog label { display:block; font-size:14px; margin:12px 0 4px; color:#ccc; }
   dialog input { width:100%; font-size:15px; padding:10px; border-radius:10px; border:0; background:#2d2d2d; color:#fff; }
-  #debug { font:12px monospace; color:#888; padding:0 14px; white-space:pre-wrap; }
-  #cropView { display:none; width:100%; image-rendering:pixelated; }
+  #debug { position:absolute; left:6px; top:6px; right:6px; font:12px monospace; color:#fff; text-shadow:0 1px 2px #000; white-space:pre-wrap; pointer-events:none; }
+  #cropView { display:none; position:absolute; left:6px; bottom:34px; max-width:60%; max-height:60px; background:#fff; image-rendering:pixelated; }
+  .row.bottom { padding-bottom:calc(12px + env(safe-area-inset-bottom)); }
 </style>
 </head>
 <body>
@@ -52,17 +54,16 @@
   <img id="still" alt="">
   <div id="guide"></div>
   <div id="hint">번호판을 노란 네모 안에 넣어 주세요</div>
+  <canvas id="cropView"></canvas>
+  <div id="debug"></div>
 </div>
 
 <div id="result" class="wait"><div class="big">대기 중</div><div class="sub">아래 "카메라 켜기"를 누르세요</div></div>
 
-<div class="row">
+<div class="row bottom">
   <button id="btnCam" class="primary">카메라 켜기</button>
   <button id="btnManual">번호 직접 입력</button>
 </div>
-<canvas id="cropView"></canvas>
-<div id="debug"></div>
-
 <dialog id="dlgNum">
   <h3 style="margin:0 0 8px">번호 뒤 4자리</h3>
   <input id="numInput" type="tel" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="예: 6064"
@@ -208,13 +209,13 @@
       }
       const bw = maxx - minx + 1, bh = maxy - miny + 1;
       // 글자 크기 · 모양만 남기기
-      if (bh < h * 0.08 || bh > h * 0.8 || bw > bh * 1.6 || bw * bh < 30 || cnt < bw * bh * 0.12) continue;
+      if (bh < Math.max(10, h * 0.03) || bh > h * 0.8 || bw > bh * 1.6 || bw * bh < 30 || cnt < bw * bh * 0.12) continue;
       boxes.push({ x: minx, y: miny, w: bw, h: bh, cx: minx + bw / 2, cy: miny + bh / 2 });
     }
     // 3) 높이가 비슷하고 같은 줄에 늘어선 덩어리 묶음 중 가장 큰 것
     let best = null;
     for (const a of boxes) {
-      if (a.h < h * 0.12) continue;                         // 기준은 숫자 크기
+      if (a.h < Math.max(12, h * 0.05)) continue;                         // 기준은 숫자 크기
       const grp = boxes.filter(b => Math.abs(b.cy - a.cy) < a.h * 0.45 && b.h > a.h * 0.35 && b.h < a.h * 1.5);
       grp.sort((p, q) => p.x - q.x);
       // 가로로 너무 떨어진 덩어리는 끊기
