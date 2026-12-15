@@ -13,11 +13,12 @@
   header, #result, .row { flex:0 0 auto; }
   header { display:flex; align-items:center; justify-content:space-between; padding:10px 14px; font-size:14px; gap:8px; }
   header b { font-size:16px; white-space:nowrap; }
-  #listInfo { color:#bbb; font-size:13px; text-align:right; }
+  #listInfo { color:#bbb; font-size:13px; text-align:right; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
   #stage { position:relative; width:100%; background:#000; flex:1 1 auto; min-height:0; overflow:hidden; }
   video, #still { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
   #still { display:none; }
   #guide { position:absolute; left:8%; width:84%; top:50%; transform:translateY(-50%); aspect-ratio: 2.35 / 1; border:3px solid #facc15; border-radius:8px; box-shadow:0 0 0 2000px rgba(0,0,0,.35); }
+  #plateBox { position:absolute; display:none; box-sizing:border-box; margin:-3px; border:3px solid #ef4444; border-radius:4px; box-shadow:0 0 0 1px rgba(0,0,0,.4); pointer-events:none; }
   #hint { position:absolute; left:0; right:0; bottom:10px; text-align:center; font-size:14px; color:#fff; text-shadow:0 1px 3px #000; }
   #result { margin:10px 12px; border-radius:16px; padding:16px; background:var(--card); text-align:center; min-height:120px; display:flex; flex-direction:column; justify-content:center; transition:background .2s; }
   #result .big { font-size:34px; font-weight:800; letter-spacing:1px; }
@@ -52,7 +53,7 @@
 <div id="stage">
   <video id="video" playsinline muted></video>
   <img id="still" alt="">
-  <div id="guide"></div>
+  <div id="guide"><div id="plateBox"></div></div>
   <div id="hint">번호판을 노란 네모 안에 넣어 주세요</div>
   <canvas id="cropView"></canvas>
   <div id="debug"></div>
@@ -232,10 +233,46 @@
     if (!best) return null;
     let x0 = Math.min(...best.r.map(b => b.x)), x1 = Math.max(...best.r.map(b => b.x + b.w));
     let y0 = Math.min(...best.r.map(b => b.y)), y1 = Math.max(...best.r.map(b => b.y + b.h));
+    const text = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
     const pad = best.ref * 0.35;
     x0 = Math.max(0, Math.floor(x0 - pad * 1.5)); x1 = Math.min(w, Math.ceil(x1 + pad * 1.5));
     y0 = Math.max(0, Math.floor(y0 - pad)); y1 = Math.min(h, Math.ceil(y1 + pad));
-    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0, plate: plateRect(g, w, h, text, best.ref) };
+  }
+
+  // 글자 줄 둘레의 밝은 판(번호판 바탕)을 넓혀 가며 직사각형 테두리를 찾는다
+  function plateRect(g, w, h, t, ch) {
+    const rx0 = Math.max(0, Math.floor(t.x - ch * 1.5)), rx1 = Math.min(w, Math.ceil(t.x + t.w + ch * 1.5));
+    const ry0 = Math.max(0, Math.floor(t.y - ch * 0.9)), ry1 = Math.min(h, Math.ceil(t.y + t.h + ch * 0.9));
+    const fallback = { x: Math.max(0, Math.round(t.x - ch * 0.4)), y: Math.max(0, Math.round(t.y - ch * 0.25)),
+                       w: Math.round(t.w + ch * 0.8), h: Math.round(t.h + ch * 0.5) };
+    // 영역 안 밝기 기준 (Otsu)
+    const hist = new Array(256).fill(0); let n = 0;
+    for (let y = ry0; y < ry1; y++) for (let x = rx0; x < rx1; x++) { hist[g[y * w + x]]++; n++; }
+    let sum = 0; for (let i = 0; i < 256; i++) sum += i * hist[i];
+    let sB = 0, wB = 0, best = 0, th = 127;
+    for (let i = 0; i < 256; i++) { wB += hist[i]; if (!wB) continue; const wF = n - wB; if (!wF) break; sB += i * hist[i];
+      const d = sB / wB - (sum - sB) / wF, v = wB * wF * d * d; if (v > best) { best = v; th = i; } }
+    // 글자 사이 밝은 점에서 시작해 밝은 영역 채우기
+    const seen = new Uint8Array(w * h), st = [];
+    const cy = Math.round(t.y + t.h / 2);
+    for (let x = t.x; x < t.x + t.w; x += 2) for (const y of [cy, t.y + 2, t.y + t.h - 3]) {
+      const p = y * w + x; if (y >= 0 && y < h && g[p] > th && !seen[p]) { seen[p] = 1; st.push(p); }
+    }
+    let minx = w, miny = h, maxx = -1, maxy = -1;
+    while (st.length) {
+      const p = st.pop(), x = p % w, y = (p - x) / w;
+      if (x < minx) minx = x; if (x > maxx) maxx = x; if (y < miny) miny = y; if (y > maxy) maxy = y;
+      for (const q of [x > rx0 ? p - 1 : -1, x < rx1 - 1 ? p + 1 : -1, y > ry0 ? p - w : -1, y < ry1 - 1 ? p + w : -1])
+        if (q >= 0 && !seen[q] && g[q] > th) { seen[q] = 1; st.push(q); }
+    }
+    if (maxx < 0) return fallback;
+    const r = { x: minx, y: miny, w: maxx - minx + 1, h: maxy - miny + 1 };
+    // 판이 배경과 구분되지 않아 탐색 영역 끝까지 번졌거나, 모양이 번호판 같지 않으면 글자 기준 사각형 사용
+    const touches = (minx <= rx0) + (maxx >= rx1 - 1) + (miny <= ry0) + (maxy >= ry1 - 1);
+    const aspect = r.w / r.h;
+    if (touches >= 3 || aspect < 1.8 || aspect > 7 || r.w < t.w * 0.9 || r.h < t.h * 0.9) return fallback;
+    return r;
   }
   const api = { locate };
   if (typeof module !== 'undefined') module.exports = api; else root.PlateLocate = api;
@@ -331,16 +368,29 @@
     // 2) 그 안에서 번호판 글자 줄을 찾아 그 부분만 다시 잘라냄 (작게 잡혀도 읽도록)
     const px = bctx.getImageData(0, 0, W, H).data, gray = new Uint8Array(W * H);
     for (let i = 0; i < gray.length; i++) gray[i] = px[i * 4];
-    const r = PlateLocate.locate(gray, W, H) || { x: 0, y: 0, w: W, h: H };
+    const r = PlateLocate.locate(gray, W, H);
+    if (!r) return null;                       // 번호판 사각형이 없으면 글자 읽기를 하지 않음
+    // 찾은 번호판 둘레를 화면에 붉은 선으로 표시
+    // (노란 네모 안의 비율로 지정해서 화면 크기가 바뀌어도 같이 움직임)
+    const p = r.plate, pct = v => (v * 100).toFixed(2) + '%';
+    Object.assign($('plateBox').style, {
+      display: 'block', left: pct(p.x / W), top: pct(p.y / H), width: pct(p.w / W), height: pct(p.h / H)
+    });
     const OH = 120, OW = Math.round(r.w * OH / r.h);
     const c = $('cropView'); c.width = OW; c.height = OH;
     c.getContext('2d').drawImage(box, r.x, r.y, r.w, r.h, 0, 0, OW, OH);
     return c;
   }
+  function hidePlateBox() { $('plateBox').style.display = 'none'; }
   const box = document.createElement('canvas');
   async function recognizeOnce(src, sw, sh) {
     const w = await getWorker();
     const canvas = cropGuide(src, sw, sh);
+    if (!canvas) {
+      hidePlateBox();
+      if (cfg.debug) $('debug').textContent = '번호판 사각형 없음 · 글자 읽기 건너뜀';
+      return null;
+    }
     const { data } = await w.recognize(canvas);
     const r = PlateMatcher.match(data.text, index);
     if (cfg.debug) $('debug').textContent = `읽은 글자: ${JSON.stringify(data.text.trim())}\n해석: ${r.read} · ${r.status} (${r.how})`;
@@ -352,7 +402,7 @@
       if (v.readyState >= 2) {
         try {
           const r = await recognizeOnce(v, v.videoWidth, v.videoHeight);
-          const sure = stabilize(r);
+          const sure = r ? stabilize(r) : null;
           if (sure) show(sure);
           else if (Date.now() - lastShown.at > 4000) show(null);
         } catch (e) { $('debug').textContent = '오류: ' + e.message; }
@@ -375,7 +425,7 @@
     await getWorker(); show(null); loop();
   }
   function stopCam() {
-    running = false; if (stream) stream.getTracks().forEach(t => t.stop()); stream = null;
+    running = false; hidePlateBox(); if (stream) stream.getTracks().forEach(t => t.stop()); stream = null;
     $('btnCam').textContent = '카메라 켜기';
   }
 
