@@ -70,7 +70,7 @@
   <input id="numInput" type="tel" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="예: 6064"
     style="font-size:40px;text-align:center;letter-spacing:12px;font-weight:800">
   <div id="numResult" style="margin-top:12px;max-height:55dvh;overflow:auto"></div>
-  <div class="row" style="padding:12px 0 0"><button id="numClose" type="button">닫기</button></div>
+  <div class="row" style="padding:12px 0 0"><button id="numClear" type="button">모두 지우기</button><button id="numClose" type="button">닫기</button></div>
 </dialog>
 
 <dialog id="dlg">
@@ -452,6 +452,7 @@
   };
   $('numInput').oninput = searchTail;
   $('numClose').onclick = () => $('dlgNum').close();
+  $('numClear').onclick = () => { $('numInput').value = ''; searchTail(); $('numInput').focus(); };
   function openSettings() {
     $('cfgSheet').value = cfg.sheet; $('cfgDebug').checked = cfg.debug;
     $('loadMsg').textContent = ''; $('dlg').showModal();
