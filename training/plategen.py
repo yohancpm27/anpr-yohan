@@ -234,7 +234,14 @@ def _scene(plate, rng):
     src = np.float32([[0, 0], [w, 0], [w, h], [0, h]])
     dx, dy = w * 0.08, h * 0.12
     dst = src + np.float32([[mx, my]] * 4) + np.float32([[rng.uniform(-dx, dx), rng.uniform(-dy, dy)] for _ in range(4)])
-    ang = np.deg2rad(rng.uniform(-6, 6))
+    if rng.random() < 0.3:      # 걸어가며 비스듬히 본 번호판: 한쪽이 작아 보이는 원근
+        side = rng.choice([0, 1]); k = rng.uniform(0.1, 0.3) * h
+        for i in ((1, 2) if side else (0, 3)):
+            dst[i, 1] += k if i in (0, 1) else -k
+    if rng.random() < 0.2:      # 기울어진 세로획 (위아래로 비껴 본 번호판)
+        sh = rng.uniform(-0.25, 0.25) * h
+        dst[0, 0] += sh; dst[1, 0] += sh
+    ang = np.deg2rad(rng.uniform(-6, 6) if rng.random() < 0.7 else rng.uniform(-15, 15))
     c = dst.mean(0)
     R = np.float32([[np.cos(ang), -np.sin(ang)], [np.sin(ang), np.cos(ang)]])
     dst = (dst - c) @ R.T + c
@@ -270,22 +277,27 @@ def _degrade(g, rng):
         g = cv2.resize(g, (max(4, int(w * s)), max(4, int(h * s))), interpolation=rng.choice([cv2.INTER_AREA, cv2.INTER_LINEAR]))
     if rng.random() < 0.35:
         g = cv2.GaussianBlur(g, (3, 3), rng.uniform(0.3, 1.1))
-    if rng.random() < 0.12:
-        k = rng.randint(3, 5)
+    if rng.random() < 0.3:     # 걸으며 찍을 때 생기는 흔들림 (아무 방향, 길이 3~9)
+        k = min(rng.choice([3, 3, 5, 5, 7, 9]), max(3, (g.shape[0] // 6) | 1))
         kern = np.zeros((k, k), np.float32)
         kern[k // 2, :] = 1 / k
-        if rng.random() < 0.5:
-            kern = kern.T
+        R = cv2.getRotationMatrix2D((k / 2 - 0.5, k / 2 - 0.5), rng.uniform(0, 180), 1)
+        kern = cv2.warpAffine(kern, R, (k, k))
+        kern /= max(kern.sum(), 1e-6)
         g = cv2.filter2D(g, -1, kern)
     f = g.astype(np.float32)
+    dark = rng.random() < 0.2  # 저녁 · 지하주차장처럼 어두운 곳: 어둡고 잡음 많음
+    if dark:
+        f = f * rng.uniform(0.2, 0.5) + rng.uniform(0, 15)
     # 대비 · 밝기 · 감마
-    f = (f - 128) * rng.uniform(0.55, 1.4) + 128 + rng.uniform(-45, 45)
+    if not dark:
+        f = (f - 128) * rng.uniform(0.55, 1.4) + 128 + rng.uniform(-45, 45)
     if rng.random() < 0.3:     # 그림자 / 빛 번짐
         x = np.linspace(0, 1, f.shape[1], dtype=np.float32)
         cut = rng.uniform(0.1, 0.9)
         f += (x > cut if rng.random() < 0.5 else x < cut)[None, :] * rng.uniform(-80, 50)
     f = 255 * np.clip(f / 255, 0, 1) ** rng.uniform(0.6, 1.6)
-    f += np.random.default_rng(rng.randrange(1 << 30)).normal(0, rng.uniform(0, 14), f.shape)
+    f += np.random.default_rng(rng.randrange(1 << 30)).normal(0, rng.uniform(4, 22) if dark else rng.uniform(0, 14), f.shape)
     g = np.clip(f, 0, 255).astype(np.uint8)
     if rng.random() < 0.7:
         ok, enc = cv2.imencode('.jpg', g, [cv2.IMWRITE_JPEG_QUALITY, rng.randint(15, 90)])

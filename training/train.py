@@ -121,6 +121,7 @@ def main():
     ap.add_argument('--bs', type=int, default=128)
     ap.add_argument('--lr', type=float, default=2e-3)
     ap.add_argument('--out', default=os.path.join(HERE, 'model', 'plate_rec.pt'))
+    ap.add_argument('--init', default='', help='이 모델에서 이어서 학습 (예: model/plate_rec.pt)')
     a = ap.parse_args()
     dev = 'cuda' if torch.cuda.is_available() else 'cpu'
     print('장치:', dev)
@@ -141,6 +142,10 @@ def main():
             Y = np.concatenate([Y[keep], np.repeat(Yr, rep, 0)])
             Xv, Yv = Xr, Yr
         a.lr /= 4
+    if a.init and not a.real:
+        # 이어서 학습: 이미 배운 모델에서 시작하므로 적은 자료 · 낮은 학습률로 충분
+        model.load_state_dict(torch.load(a.init, map_location='cpu'))
+        a.lr /= 3
     model.to(dev, memory_format=torch.channels_last)
     print('모델 크기:', sum(p.numel() for p in model.parameters()) // 1000, '천 개 숫자')
     opt = torch.optim.AdamW(model.parameters(), lr=a.lr, weight_decay=1e-4)
