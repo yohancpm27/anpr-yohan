@@ -605,12 +605,15 @@
     mv(r); mv(r.text); mv(r.top); mv(r.plate);
     return r;
   }
-  function cropGuide(src, sw, sh) {
+  // 화면에 보이는 노란 네모가 원본 영상(sw x sh)의 어느 부분인지
+  function guideRect(sw, sh) {
     const stage = $('stage').getBoundingClientRect(), g = $('guide').getBoundingClientRect();
     const scale = Math.max(stage.width / sw, stage.height / sh);           // object-fit: cover
     const ox = (sw * scale - stage.width) / 2, oy = (sh * scale - stage.height) / 2;
-    const x = (g.left - stage.left + ox) / scale, y = (g.top - stage.top + oy) / scale;
-    const w = g.width / scale, h = g.height / scale;
+    return { x: (g.left - stage.left + ox) / scale, y: (g.top - stage.top + oy) / scale, w: g.width / scale, h: g.height / scale };
+  }
+  function cropGuide(src, sw, sh) {
+    const { x, y, w, h } = guideRect(sw, sh);
     // 1) 네모 전체를 넉넉한 해상도로 잘라냄
     const H = Math.min(Math.round(h), 440), W = Math.round(w * H / h);
     box.width = W; box.height = H;
@@ -734,7 +737,7 @@
   }
   function hidePlateBox() { $('plateBox').style.display = 'none'; }
   const box = document.createElement('canvas');
-  let lastInput = null, lastRead = '';
+  let lastRead = '';
   // 번호판 글자 줄을 모델 입력 크기(높이 48)로 줄여 선명도 계산
   const sharpCanvas = document.createElement('canvas');
   function lineSharpness(r) {
@@ -768,7 +771,7 @@
       const res = await PlateModel.read(box, vars);
       const ok = res.filter(x => x.valid).sort((a, b) => b.conf - a.conf);
       const best = ok[0] || [...res].sort((a, b) => b.conf - a.conf)[0];
-      lastInput = best.input; lastRead = best.text;
+      lastRead = best.text;
       note = res.map((x, i) => `${fixed && i === res.length - 1 ? `보정(${(fixed.fix.angle * 180 / Math.PI).toFixed(0)}°) ` : ''}${x.text || '—'} ${(x.conf * 100).toFixed(0)}%`).join(' / ');
       if (best.valid && best.conf >= MODEL_MIN_CONF) {
         if (cfg.debug) $('debug').textContent = `찾기 ${lastFind.how} ${lastFind.ms.toFixed(0)}ms · 선명도 ${sharp.toFixed(2)} · 모델: ${note}`;
@@ -780,7 +783,7 @@
     const { data } = await w.recognize(found.canvas);
     const m = PlateMatcher.clean(data.text).match(/([가-힣]{2})?(\d{2,3})([가-힣])(\d{4})/);
     const text = m ? (m[1] || '') + m[2] + m[3] + m[4] : '';
-    if (!PlateModel.ready()) { lastRead = text; lastInput = null; }
+    if (!PlateModel.ready()) lastRead = text;
     if (cfg.debug) $('debug').textContent = `선명도 ${sharp.toFixed(2)} · ${note ? '모델: ' + note + ' → 예비 엔진\n' : ''}Tesseract: ${JSON.stringify(data.text.trim())}${text ? '' : ' (번호 형식 아님)'}`;
     // 예비 엔진은 덜 믿으므로 투표 무게를 낮춤
     return text ? { text, conf: Math.min(1, (data.confidence || 50) / 100) * 0.6 } : null;
@@ -868,13 +871,26 @@
     if (await loadList(true)) setTimeout(() => $('dlg').close(), 900);
   };
 
-  // 학습용 사진 저장: 모델이 본 그림을 '번호.png' 로 내려받음 (training/README.md 참고)
+  // 학습용 사진 저장: 지금 화면의 노란 네모 안을 원래 화질 그대로 '번호_숫자.jpg' 로 내려받음 (training/README.md 참고)
   $('btnSave').onclick = () => {
-    const c = lastInput || $('cropView');
-    const name = (prompt('사진 속 번호를 정확히 적어 주세요 (예: 12가3456)', lastRead || '') || '').replace(/\s/g, '');
-    if (!name) return;
-    const a = document.createElement('a');
-    a.download = `${name}_${Date.now() % 100000}.png`; a.href = c.toDataURL('image/png'); a.click();
+    const v = $('video'), live = running && v.readyState >= 2;
+    const src = live ? v : $('still');
+    const sw = live ? v.videoWidth : src.naturalWidth, sh = live ? v.videoHeight : src.naturalHeight;
+    if (!sw || !sh) { alert('카메라를 켠 뒤에 눌러 주세요'); return; }
+    const r = guideRect(sw, sh);
+    const x = Math.max(0, r.x), y = Math.max(0, r.y), w = Math.min(sw, r.x + r.w) - x, h = Math.min(sh, r.y + r.h) - y;
+    const k = Math.min(1, 1600 / w), c = document.createElement('canvas');
+    c.width = Math.round(w * k); c.height = Math.round(h * k);
+    c.getContext('2d').drawImage(src, x, y, w, h, 0, 0, c.width, c.height);   // 누른 순간의 화면 (색 그대로)
+    const ans = prompt('사진 속 번호를 정확히 적어 주세요 (예: 12가3456). 모르면 비워 두고 확인', lastRead || '');
+    if (ans === null) return;
+    const name = ans.replace(/\s/g, '') || '번호모름';
+    c.toBlob(b => {
+      const a = document.createElement('a'), url = URL.createObjectURL(b);
+      a.download = `${name}_${Date.now() % 100000}.jpg`; a.href = url;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    }, 'image/jpeg', 0.92);
   };
 
   // 시작할 때: 저장된 목록 표시하고, 설정이 있으면 최신 목록 받아오기
