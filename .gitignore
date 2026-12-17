@@ -2,3 +2,4 @@ training/data/
 training/fonts/
 training/preview.png
 __pycache__/
+training/det_src/

@@ -72,8 +72,27 @@ def decode(logits):
     return out
 
 
-def load_real(folder):
+def find_plate(img, sess):
+    """노란 네모 사진(색)에서 위치 찾기 모델(plate_det.onnx)로 번호판 상자 찾기 → (x0, y0, x1, y1) 또는 None"""
     import cv2
+    H, W = img.shape[:2]
+    x = cv2.resize(img, (384, 160), interpolation=cv2.INTER_AREA)[..., ::-1].astype(np.float32) / 255
+    out = sess.run(None, {'image': x.transpose(2, 0, 1)[None].copy()})[0][0]
+    j = int(out[0].argmax()); gy, gx = divmod(j, out.shape[2])
+    if 1 / (1 + np.exp(-out[0, gy, gx])) < 0.3:
+        return None
+    cx, cy = (gx + out[1, gy, gx]) * 8, (gy + out[2, gy, gx]) * 8
+    w, h = np.exp(out[3, gy, gx]) * 8, np.exp(out[4, gy, gx]) * 8
+    sx, sy = W / 384, H / 160
+    return (max(0, (cx - w / 2) * sx), max(0, (cy - h / 2) * sy), min(W, (cx + w / 2) * sx), min(H, (cy + h / 2) * sy))
+
+
+def load_real(folder):
+    """내 사진 불러오기. 앱의 '학습용 사진 저장'은 노란 네모 안 전체를 저장하므로,
+    위치 찾기 모델로 번호판을 찾아 잘라 냄 (예전처럼 이미 잘라 둔 48x192 그림도 그대로 씀)"""
+    import cv2
+    sess = None
+    det_path = os.path.join(HERE, '..', 'model', 'plate_det.onnx')
     X, Y = [], []
     for p in sorted(glob.glob(os.path.join(folder, '**', '*.*'), recursive=True)):
         name = os.path.splitext(os.path.basename(p))[0]
@@ -81,10 +100,32 @@ def load_real(folder):
         if not label or any(c not in P.CHARSET for c in label):
             print('  건너뜀(이름이 번호가 아님):', os.path.basename(p))
             continue
-        img = cv2.imdecode(np.fromfile(p, np.uint8), cv2.IMREAD_GRAYSCALE)
+        img = cv2.imdecode(np.fromfile(p, np.uint8), cv2.IMREAD_COLOR)
         if img is None:
             continue
-        X.append(cv2.resize(img, (P.IN_W, P.IN_H), interpolation=cv2.INTER_AREA))
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        if img.shape[1] / img.shape[0] < 3.2:          # 노란 네모 사진 (가로:세로 2.35) → 번호판 찾아 자르기
+            if sess is None:
+                import onnxruntime as ort
+                sess = ort.InferenceSession(det_path)
+            b = find_plate(img, sess)
+            if b is None:
+                print('  건너뜀(번호판을 못 찾음):', os.path.basename(p))
+                continue
+            x0, y0, x1, y1 = b
+            w, h = x1 - x0, y1 - y0
+            crop = gray[int(max(0, y0 - h * 0.08)):int(y1 + h * 0.08) + 1, int(max(0, x0 - w * 0.03)):int(x1 + w * 0.03) + 1]
+            if min(crop.shape) < 4:
+                continue
+            two = w / max(1, h) < 2.8 or re.match(r'^[가-힣]{2}', label)
+            if two:     # 두 줄 번호판: 윗줄 · 아랫줄을 옆으로 이어 붙임 (앱과 같은 방식)
+                ch = crop.shape[0]
+                parts = [crop[:int(ch * 0.42)], crop[int(ch * 0.38):]]
+            else:
+                parts = [crop]
+            X.append(P.to_model_input(parts))
+        else:
+            X.append(cv2.resize(gray, (P.IN_W, P.IN_H), interpolation=cv2.INTER_AREA))
         Y.append(label)
     print(f'내 사진 {len(X)}장')
     return np.array(X, np.uint8).reshape(-1, P.IN_H, P.IN_W), np.array(Y)

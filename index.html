@@ -18,6 +18,13 @@
   video, #still { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
   #still { display:none; }
   #guide { position:absolute; left:8%; width:84%; top:50%; transform:translateY(-50%); aspect-ratio: 2.35 / 1; border:3px solid #facc15; border-radius:8px; box-shadow:0 0 0 2000px rgba(0,0,0,.35); }
+  /* 3번: 번호판을 맞추는 가운데 흰 칸 (네 귀퉁이 꺾쇠) */
+  #target { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); width:48%; aspect-ratio: 3.2 / 1; pointer-events:none; }
+  #target i { position:absolute; width:16px; height:12px; border:0 solid rgba(255,255,255,.95); filter:drop-shadow(0 0 1px #000); }
+  #target i:nth-child(1) { left:0; top:0; border-left-width:3px; border-top-width:3px; }
+  #target i:nth-child(2) { right:0; top:0; border-right-width:3px; border-top-width:3px; }
+  #target i:nth-child(3) { left:0; bottom:0; border-left-width:3px; border-bottom-width:3px; }
+  #target i:nth-child(4) { right:0; bottom:0; border-right-width:3px; border-bottom-width:3px; }
   #plateBox { position:absolute; display:none; box-sizing:border-box; margin:-3px; border:3px solid #ef4444; border-radius:4px; box-shadow:0 0 0 1px rgba(0,0,0,.4); pointer-events:none; }
   #hint { position:absolute; left:0; right:0; bottom:10px; text-align:center; font-size:14px; color:#fff; text-shadow:0 1px 3px #000; }
   #result { margin:10px 12px; border-radius:16px; padding:16px; background:var(--card); text-align:center; min-height:120px; display:flex; flex-direction:column; justify-content:center; transition:background .2s; }
@@ -53,8 +60,8 @@
 <div id="stage">
   <video id="video" playsinline muted></video>
   <img id="still" alt="">
-  <div id="guide"><div id="plateBox"></div></div>
-  <div id="hint">번호판을 노란 네모 안에 넣어 주세요</div>
+  <div id="guide"><div id="target"><i></i><i></i><i></i><i></i></div><div id="plateBox"></div></div>
+  <div id="hint">번호판을 가운데 흰 칸에 맞춰 주세요</div>
   <canvas id="cropView"></canvas>
   <button id="btnSave" type="button" style="display:none;position:absolute;right:6px;bottom:34px;flex:none;padding:8px 12px;font-size:14px;background:rgba(37,99,235,.9)">학습용 사진 저장</button>
   <div id="debug"></div>
@@ -147,6 +154,9 @@
       // 한 글자만 다른 등록차량이 있으면 '미등록'이라 단정하지 않고 다시 찍게 함
       const near = nearby(m[2] + m[3] + m[4], index);
       if (near.length) return { read, status: 'unclear', candidates: near, how: 'near' };
+      // 앞 숫자만 다르고 한글+뒤 4자리가 같은 등록차량이 있으면 (앞 숫자를 놓치거나 하나 더 읽은 경우) 다시 찍게 함
+      const same = (index.tail.get(m[4]) || []).filter(v => (v.p.match(FULL) || [])[3] === m[3]);
+      if (same.length) return { read, status: 'unclear', candidates: same, how: 'tail' };
       return { read, status: 'unregistered', how: 'none' };
     }
     // 한글을 못 읽은 경우: 숫자만으로 (앞 2~3자리 + 뒤 4자리)
@@ -479,6 +489,51 @@
   root.PlateModel = { load, read, ready: () => !!session };
 })(this);
 
+// 번호판 위치 찾기 모델 (model/plate_det.onnx, training/det_train.py 에서 만듦)
+// 노란 네모 안 그림(색)을 넣으면 번호판 상자들을 { score, x0, y0, x1, y1 } (네모 안 비율 0~1) 로 돌려줌
+(function (root) {
+  let session = null, meta = null, loading = null;
+  const cv = document.createElement('canvas');
+  function load(base) {
+    if (session) return Promise.resolve(true);
+    if (!loading) loading = (async () => {
+      if (typeof ort === 'undefined') throw new Error('onnxruntime 없음');
+      const v = (root.ANPR_CONFIG && root.ANPR_CONFIG.modelVersion) || '1';
+      meta = await (await fetch(base + 'plate_det.json?v=' + v)).json();
+      session = await ort.InferenceSession.create(base + 'plate_det.onnx?v=' + v, { executionProviders: ['wasm'] });
+      return true;
+    })().catch(e => { loading = null; throw e; });
+    return loading;
+  }
+  // src 의 rect 부분에서 찾기. thr: 이 확률 이상만
+  async function detect(src, rect, thr = 0.3, maxN = 3) {
+    const W = meta.width, H = meta.height, S = meta.stride;
+    cv.width = W; cv.height = H;
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'medium';
+    ctx.drawImage(src, rect.x, rect.y, rect.w, rect.h, 0, 0, W, H);
+    const px = ctx.getImageData(0, 0, W, H).data, n = W * H, data = new Float32Array(3 * n);
+    for (let i = 0; i < n; i++) { data[i] = px[i * 4] / 255; data[n + i] = px[i * 4 + 1] / 255; data[2 * n + i] = px[i * 4 + 2] / 255; }
+    const res = await session.run({ image: new ort.Tensor('float32', data, [1, 3, H, W]) });
+    const o = res.out.data, GH = res.out.dims[2], GW = res.out.dims[3], C = GH * GW;
+    const lt = Math.log(thr / (1 - thr)), out = [];
+    for (let gy = 0; gy < GH; gy++) for (let gx = 0; gx < GW; gx++) {
+      const v = o[gy * GW + gx]; if (v < lt) continue;
+      let peak = true;                                          // 둘레 3x3 에서 가장 높은 칸만
+      for (let dy = -1; dy <= 1 && peak; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const yy = gy + dy, xx = gx + dx;
+        if ((dx || dy) && yy >= 0 && yy < GH && xx >= 0 && xx < GW && o[yy * GW + xx] > v) { peak = false; break; }
+      }
+      if (!peak) continue;
+      const j = gy * GW + gx;
+      const cx = (gx + o[C + j]) * S, cy = (gy + o[2 * C + j]) * S, w = Math.exp(o[3 * C + j]) * S, h = Math.exp(o[4 * C + j]) * S;
+      out.push({ score: 1 / (1 + Math.exp(-v)), x0: (cx - w / 2) / W, y0: (cy - h / 2) / H, x1: (cx + w / 2) / W, y1: (cy + h / 2) / H });
+    }
+    return out.sort((a, b) => b.score - a.score).slice(0, maxN);
+  }
+  root.PlateDet = { load, detect, ready: () => !!session };
+})(this);
+
 </script>
 <script>
 (() => {
@@ -502,8 +557,14 @@
     minSharpness: num(fileCfg.minSharpness, 0.04),    // 이보다 흐리면 그 장면은 건너뜀
     maxRotation: num(fileCfg.maxRotation, 90),       // 휴대폰이 이보다 빨리(도/초) 돌면 건너뜀
     trackMs: num(fileCfg.trackSec, 1) * 1000,        // 번호판을 놓친 뒤 이 시간 동안은 그 주변부터 찾음
-    repeatAlertMs: num(fileCfg.repeatAlertMin, 3) * 60000   // 같은 차는 이 시간 동안 다시 진동으로 알리지 않음
+    repeatAlertMs: num(fileCfg.repeatAlertMin, 3) * 60000,  // 같은 차는 이 시간 동안 다시 진동으로 알리지 않음
+    detMinScore: num(fileCfg.detMinScore, 0.35),
+    minTextPx: num(fileCfg.minTextPx, 16),            // 글자 높이가 이보다 작으면(멀리 있으면) '미등록' 대신 '확인 필요'      // 위치 찾기 모델 결과를 믿는 최소 확률
+    targetWidth: num(fileCfg.targetWidth, 0.48)       // 가운데 흰 칸 폭 (노란 네모 폭의 비율, 0 이면 숨김)
   };
+  // 가운데 흰 칸 크기 (config.js 에서 바꿀 수 있음)
+  if (TUNE.targetWidth > 0) $('target').style.width = (Math.min(0.95, TUNE.targetWidth) * 100) + '%';
+  else $('target').style.display = 'none';
   const alerted = new Map();                          // 차 번호 → 마지막으로 진동 알림한 시각
   const vote = PlateMatcher.makeVoter(TUNE.voteFrames, TUNE.voteWindowMs, TUNE.voteAgree);
   let lastShown = { key: '', at: 0 };
@@ -558,7 +619,7 @@
     } else {
       el.className = 'wait';
       const c = (r.candidates || []).slice(0, 3).map(v => v.p).join(', ');
-      el.innerHTML = `<div class="sub">확인 필요</div><div class="big">${r.read || '—'}</div><div class="sub">${c ? '비슷한 등록차량: ' + c : '다시 비춰 주세요'}</div>`;
+      el.innerHTML = `<div class="sub">확인 필요</div><div class="big">${r.read || '—'}</div><div class="sub">${c ? '비슷한 등록차량: ' + c : r.how === 'small' ? '조금 더 가까이 비춰 주세요' : '다시 비춰 주세요'}</div>`;
     }
     const key = r.status + (r.vehicle ? r.vehicle.p : r.read), now = Date.now();
     // 같은 차를 계속 비추거나 몇 분 안에 다시 봐도 진동은 한 번만
@@ -587,6 +648,8 @@
     try {
       if (!PlateModel.ready()) $('result').innerHTML = '<div class="big">준비 중…</div><div class="sub">처음 한 번은 번호판 인식 모델을 내려받습니다</div>';
       await PlateModel.load('model/');
+      // 위치 찾기 모델 (없거나 실패하면 예전 방식으로 찾음)
+      PlateDet.load('model/').catch(e => { if (cfg.debug) $('debug').textContent = '위치 찾기 모델 없음: ' + e.message; });
       getWorker().catch(() => {});          // 예비 엔진은 뒤에서 천천히 준비
     } catch (e) {
       if (cfg.debug) $('debug').textContent = '번호판 모델을 못 불러와 예전 방식 사용: ' + e.message;
@@ -612,7 +675,23 @@
     const ox = (sw * scale - stage.width) / 2, oy = (sh * scale - stage.height) / 2;
     return { x: (g.left - stage.left + ox) / scale, y: (g.top - stage.top + oy) / scale, w: g.width / scale, h: g.height / scale };
   }
-  function cropGuide(src, sw, sh) {
+  // 위치 찾기 모델이 준 상자만 있고 글자 줄을 못 찾았을 때: 상자 모양으로 글자 줄 자리를 어림잡음
+  function locFromBox(p, W, H) {
+    const two = p.w / p.h < 2.8;                     // 두 줄 번호판 (가로:세로가 2:1 쯤)
+    const t = two ? { x: p.x + p.w * 0.04, y: p.y + p.h * 0.42, w: p.w * 0.92, h: p.h * 0.52 }
+                  : { x: p.x + p.w * 0.03, y: p.y + p.h * 0.12, w: p.w * 0.94, h: p.h * 0.76 };
+    const pad = t.h * 0.35;
+    const x0 = Math.max(0, Math.floor(t.x - pad * 1.5)), x1 = Math.min(W, Math.ceil(t.x + t.w + pad * 1.5));
+    const y0 = Math.max(0, Math.floor(t.y - pad)), y1 = Math.min(H, Math.ceil(t.y + t.h + pad));
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0, text: t, top: null, plate: p };
+  }
+  // 가운데 흰 칸이 노란 네모(W x H) 안 어디인지
+  function targetRect(W, H) {
+    const g = $('guide').getBoundingClientRect(), t = $('target').getBoundingClientRect();
+    if (!t.width || !g.width) return null;
+    return { x: (t.left - g.left) / g.width * W, y: (t.top - g.top) / g.height * H, w: t.width / g.width * W, h: t.height / g.height * H };
+  }
+  async function cropGuide(src, sw, sh) {
     const { x, y, w, h } = guideRect(sw, sh);
     // 1) 네모 전체를 넉넉한 해상도로 잘라냄
     const H = Math.min(Math.round(h), 440), W = Math.round(w * H / h);
@@ -628,18 +707,67 @@
     let grayInv = null;
     const invGray = () => { if (!grayInv) { grayInv = new Uint8Array(gray.length); for (let i = 0; i < gray.length; i++) grayInv[i] = 255 - gray[i]; } return grayInv; };
     let r = null, inverted = false, how = '';
-    // 따라가기: 방금 번호판을 찾았으면 그 주변만 먼저 찾아봄 (빠르고, 다른 차에 헷갈리지 않음)
-    const tk = track;
-    if (tk && tk.W === W && tk.H === H && Date.now() - tk.at < TUNE.trackMs) {
-      const mx = Math.max(tk.w * 0.5, tk.h * 1.5), my = tk.h * 1.5;
-      const sx = Math.max(0, Math.floor(tk.x - mx)), sy = Math.max(0, Math.floor(tk.y - my));
-      const ex = Math.min(W, Math.ceil(tk.x + tk.w + mx)), ey = Math.min(H, Math.ceil(tk.y + tk.h + my));
-      if (ex - sx < W * 0.9 || ey - sy < H * 0.9) {
-        for (const inv of tk.inverted ? [true, false] : [false, true]) {
-          r = locateIn(inv ? invGray() : gray, W, sx, sy, ex - sx, ey - sy);
-          if (r) { inverted = inv; how = '따라가기'; break; }
+    const inGray = (sx, sy, ex, ey, order) => {       // 네모 안 일부에서 (밝기 뒤집기 포함) 찾기
+      sx = Math.max(0, Math.floor(sx)); sy = Math.max(0, Math.floor(sy));
+      ex = Math.min(W, Math.ceil(ex)); ey = Math.min(H, Math.ceil(ey));
+      if (ex - sx < 16 || ey - sy < 8) return null;
+      for (const inv of order) {
+        const f = locateIn(inv ? invGray() : gray, W, sx, sy, ex - sx, ey - sy);
+        if (f) { inverted = inv; return f; }
+      }
+      return null;
+    };
+    // 1) 위치 찾기 모델: 번호판 상자를 찾고, 그 둘레에서 글자 줄을 찾음
+    let det = null;
+    if (PlateDet.ready()) {
+      const ds = await PlateDet.detect(src, { x, y, w, h }, TUNE.detMinScore);
+      const tg = targetRect(W, H);
+      // 가운데 흰 칸 안에 있는 번호판을 먼저
+      const inT = d => tg ? Math.max(0, Math.min(d.x1 * W, tg.x + tg.w) - Math.max(d.x0 * W, tg.x)) * Math.max(0, Math.min(d.y1 * H, tg.y + tg.h) - Math.max(d.y0 * H, tg.y)) / Math.max(1, (d.x1 - d.x0) * W * (d.y1 - d.y0) * H) : 0;
+      ds.sort((a, b) => (b.score + 0.2 * inT(b)) - (a.score + 0.2 * inT(a)));
+      for (const d of ds.slice(0, 2)) {
+        const p = { x: Math.max(0, d.x0 * W), y: Math.max(0, d.y0 * H) };
+        p.w = Math.min(W, d.x1 * W) - p.x; p.h = Math.min(H, d.y1 * H) - p.y;
+        if (p.w < 8 || p.h < 4) continue;
+        det = det || { p, score: d.score };
+        const mx = Math.max(p.w * 0.25, p.h * 0.6), my = p.h * 0.6;
+        const f = inGray(p.x - mx, p.y - my, p.x + p.w + mx, p.y + p.h + my, [false, true]);
+        // 찾은 글자 줄이 모델 상자 안에 있어야 인정
+        if (f) {
+          const cx = f.text.x + f.text.w / 2, cy = f.text.y + f.text.h / 2;
+          if (cx > p.x && cx < p.x + p.w && cy > p.y - p.h * 0.1 && cy < p.y + p.h * 1.1) {
+            // 옆의 미등·글씨까지 줄에 붙지 않도록 가로는 모델 상자 조금 바깥까지만
+            // (번호판이 네모를 꽉 채울 만큼 크면 모델 상자가 덜 맞을 수 있어 자르지 않음)
+            const lo = Math.max(0, p.x - p.w * 0.1), hi = Math.min(W, p.x + p.w * 1.1);
+            for (const b of p.w < W * 0.4 ? [f, f.text, f.plate] : []) {
+              if (!b) continue;
+              const nx = Math.max(b.x, lo); b.w = Math.max(4, Math.min(b.x + b.w, hi) - nx); b.x = nx;
+            }
+            r = f; r.det = p; how = `모델 ${(d.score * 100).toFixed(0)}%`; break;
+          }
         }
       }
+      // 글자 줄은 못 찾았지만 모델이 꽤 확신하면 상자 모양대로 읽어 봄
+      if (!r && det && det.score >= Math.max(0.5, TUNE.detMinScore)) {
+        r = locFromBox(det.p, W, H); inverted = false; how = `모델 상자 ${(det.score * 100).toFixed(0)}%`;
+        // 초록 번호판(어두운 바탕, 흰 글자)이면 뒤집기
+        let m = 0, c = 0; const t = r.text;
+        for (let yy = Math.floor(t.y); yy < t.y + t.h; yy += 2) for (let xx = Math.floor(t.x); xx < t.x + t.w; xx += 2) { m += gray[yy * W + xx]; c++; }
+        if (c && m / c < 100) inverted = true;
+      }
+    }
+    // 2) 따라가기: 방금 번호판을 찾았으면 그 주변만 먼저 찾아봄 (빠르고, 다른 차에 헷갈리지 않음)
+    const tk = track;
+    if (!r && tk && tk.W === W && tk.H === H && Date.now() - tk.at < TUNE.trackMs) {
+      const mx = Math.max(tk.w * 0.5, tk.h * 1.5), my = tk.h * 1.5;
+      r = inGray(tk.x - mx, tk.y - my, tk.x + tk.w + mx, tk.y + tk.h + my, tk.inverted ? [true, false] : [false, true]);
+      if (r) how = '따라가기';
+    }
+    // 3) 가운데 흰 칸 둘레 먼저, 그다음 노란 네모 전체 (예전 방식)
+    const tg = !r && targetRect(W, H);
+    if (tg) {
+      r = inGray(tg.x - tg.w * 0.25, tg.y - tg.h * 0.6, tg.x + tg.w * 1.25, tg.y + tg.h * 1.6, [false, true]);
+      if (r) how = '가운데 칸';
     }
     if (!r) {
       r = PlateLocate.locate(gray, W, H);
@@ -670,9 +798,13 @@
   // 모델에 넣을 후보: ① 글자 줄  ② (번호판 위에 줄이 하나 더 있으면) 윗줄+아랫줄 이어 붙이기
   function variantsOf(r) {
     const line = { x: r.x, y: r.y, w: r.w, h: r.h }, t = r.text, p = r.plate, out = [[line]];
-    let y0 = null;
-    if (r.top) y0 = Math.max(0, r.top.y - r.top.h * 0.25);
-    else if (p && p.h > t.h * 1.5 && t.y - p.y > t.h * 0.45) y0 = p.y;
+    // 윗줄 시작 높이 후보 중 가장 위 (두 줄 번호판의 윗줄 숫자가 작아 줄 찾기가 놓친 경우도 잡도록)
+    const ys = [];
+    if (r.top) ys.push(Math.max(0, r.top.y - r.top.h * 0.25));
+    if (p && p.h > t.h * 1.5 && t.y - p.y > t.h * 0.45) ys.push(p.y);
+    // 위치 찾기 모델 상자가 글자 줄보다 위로 꽤 높으면 두 줄 번호판
+    if (r.det && r.det.h > t.h * 1.4 && t.y - r.det.y > t.h * 0.25) ys.push(Math.max(0, r.det.y));
+    const y0 = ys.length ? Math.min(...ys) : null;
     if (y0 !== null && t.y - y0 > 4) out.push([{ x: r.x, y: y0, w: r.w, h: t.y - y0 }, line]);
     return out;
   }
@@ -737,7 +869,7 @@
   }
   function hidePlateBox() { $('plateBox').style.display = 'none'; }
   const box = document.createElement('canvas');
-  let lastRead = '';
+  let lastRead = '', lastTextPx = 99;   // 마지막으로 읽은 글자 줄 높이 (원본 화면 픽셀)
   // 번호판 글자 줄을 모델 입력 크기(높이 48)로 줄여 선명도 계산
   const sharpCanvas = document.createElement('canvas');
   function lineSharpness(r) {
@@ -752,13 +884,14 @@
   }
   // 한 장면 읽기 → { text, conf } (형식에 맞는 번호) 또는 null
   async function recognizeOnce(src, sw, sh) {
-    const found = cropGuide(src, sw, sh);
+    const found = await cropGuide(src, sw, sh);
     if (!found) {
       hidePlateBox();
       if (cfg.debug) { $('debug').textContent = `번호판 사각형 없음 (찾기 ${lastFind.ms.toFixed(0)}ms) · 글자 읽기 건너뜀`; return null; }
       return null;
     }
     const sharp = lineSharpness(found.loc);
+    lastTextPx = found.loc.text.h * found.view.s;
     if (sharp < TUNE.minSharpness) {
       if (cfg.debug) $('debug').textContent = `흐림 ${sharp.toFixed(2)} (기준 ${TUNE.minSharpness}) · 건너뜀`;
       return null;
@@ -784,7 +917,7 @@
     const m = PlateMatcher.clean(data.text).match(/([가-힣]{2})?(\d{2,3})([가-힣])(\d{4})/);
     const text = m ? (m[1] || '') + m[2] + m[3] + m[4] : '';
     if (!PlateModel.ready()) lastRead = text;
-    if (cfg.debug) $('debug').textContent = `선명도 ${sharp.toFixed(2)} · ${note ? '모델: ' + note + ' → 예비 엔진\n' : ''}Tesseract: ${JSON.stringify(data.text.trim())}${text ? '' : ' (번호 형식 아님)'}`;
+    if (cfg.debug) $('debug').textContent = `찾기 ${lastFind.how} · 선명도 ${sharp.toFixed(2)} · ${note ? '모델: ' + note + ' → 예비 엔진\n' : ''}Tesseract: ${JSON.stringify(data.text.trim())}${text ? '' : ' (번호 형식 아님)'}`;
     // 예비 엔진은 덜 믿으므로 투표 무게를 낮춤
     return text ? { text, conf: Math.min(1, (data.confidence || 50) / 100) * 0.6 } : null;
   }
@@ -802,6 +935,8 @@
             const fused = read ? vote(read) : null;
             if (fused) {
               sure = PlateMatcher.match(fused.text, index);
+              // 아주 멀리(작게) 보이는 번호판은 잘못 읽기 쉬워 '미등록'으로 단정하지 않음
+              if (sure.status === 'unregistered' && lastTextPx < TUNE.minTextPx) sure = { read: sure.read, status: 'unclear', how: 'small' };
               if (cfg.debug) $('debug').textContent += `\n투표 ${fused.count}번 → ${fused.text} (일치 ${(fused.agree * 100).toFixed(0)}%) · ${sure.status}`;
             } else if (read && cfg.debug) $('debug').textContent += `\n투표 모으는 중…`;
           }

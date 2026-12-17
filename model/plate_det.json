@@ -1,0 +1,1 @@
+{"width": 384, "height": 160, "stride": 8, "channels": "rgb", "range": "0-1", "outputs": "logit, dx, dy, log(w/stride), log(h/stride)"}
