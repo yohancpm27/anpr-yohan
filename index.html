@@ -483,6 +483,10 @@
         if (k !== 0 && k !== prev) { text += meta.charset[k - 1]; conf = Math.min(conf, best); }
         prev = k;
       }
+      // 번호판 테두리·볼트를 '1' 같은 글자로 하나 더 읽은 경우: 맨 앞이나 맨 뒤 한 글자를 빼면 형식이 맞으면 그것을 씀 (확신도는 낮춤)
+      if (!FULL.test(text) && text.length > 7)
+        for (const t of [text.slice(0, -1), text.slice(1)])
+          if (FULL.test(t)) return { text: t, conf: conf * 0.9, valid: true, input, trimmed: true };
       return { text, conf: text ? conf : 0, valid: FULL.test(text), input };
     });
   }
@@ -618,7 +622,7 @@
       el.innerHTML = `<div class="sub">미등록 차량</div><div class="big">${r.read}</div><div class="sub">등록 목록에 없습니다</div>`;
     } else {
       el.className = 'wait';
-      const c = (r.candidates || []).slice(0, 3).map(v => v.p).join(', ');
+      const c = [...new Set((r.candidates || []).map(v => v.p))].slice(0, 3).join(', ');
       el.innerHTML = `<div class="sub">확인 필요</div><div class="big">${r.read || '—'}</div><div class="sub">${c ? '비슷한 등록차량: ' + c : r.how === 'small' ? '조금 더 가까이 비춰 주세요' : '다시 비춰 주세요'}</div>`;
     }
     const key = r.status + (r.vehicle ? r.vehicle.p : r.read), now = Date.now();
